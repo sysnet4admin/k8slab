@@ -8,7 +8,7 @@ use crate::vbox::{Runner, VmInfo, VmState};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// 베이그런트 `status`와 같은 형식(`plugins/commands/status/command.rb`). 하네스가 `awk '/running/{print $1}'`로 읽는다
+/// 베이그런트 `status`와 같은 형식(`plugins/commands/status/command.rb`). 자동화 스크립트가 `awk '/running/{print $1}'`로 읽는다
 pub fn status<R: Runner>(
     env: &Env<R>,
     dir: &Path,
@@ -327,7 +327,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    /// 하네스의 `awk '/running/{print $1}'`
+    /// 자동화 스크립트의 `awk '/running/{print $1}'`
     fn awk_running(out: &str) -> Vec<String> {
         out.lines()
             .filter(|l| l.contains("running"))

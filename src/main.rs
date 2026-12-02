@@ -358,7 +358,7 @@ fn new_uuid(name: &str) -> String {
     )
 }
 
-/// `ssh`: 노드를 정하고 VM에 k8slab의 키를 넣은 뒤 시스템 ssh를 실행한다. 출력에 k8slab의 문구를 섞지 않는다(하네스가
+/// `ssh`: 노드를 정하고 VM에 k8slab의 키를 넣은 뒤 시스템 ssh를 실행한다. 출력에 k8slab의 문구를 섞지 않는다(자동화 스크립트가
 /// `ssh -c`의 출력을 그대로 읽는다)
 fn ssh_run(
     env: &up::Env<vbox::VBoxManage>,

@@ -1,4 +1,4 @@
-﻿# k8slab 설치(Windows). PowerShell에서 실행한다.
+# k8slab 설치(Windows). PowerShell에서 실행한다.
 #
 #   irm https://k8slab.kuberneteslab.dev/install.ps1 | iex
 #
@@ -8,8 +8,11 @@
 #   K8SLAB_DOWNLOAD_URL  압축 파일과 SHA256SUMS를 받을 주소(CI 시험용)
 #
 # Windows PowerShell 5.1과 PowerShell 7에서 동작한다. iex로 실행되므로 exit를 사용하지 않는다(창이 닫힌다). 변수가 사용자의 셸에
-# 남지 않도록 전체를 스크립트 블록 안에서 실행한다. 파일은 BOM이 있는 UTF-8로 저장한다. Windows PowerShell 5.1은 BOM 없는 파일을
-# 시스템 코드 페이지로 읽어 한글이 깨지고 깨진 글자가 따옴표로 읽혀 문법 오류가 난다(CI에서 확인했다).
+# 남지 않도록 전체를 스크립트 블록 안에서 실행한다.
+# 파일은 BOM 없는 UTF-8로 저장한다. irm은 BOM을 지우지 않아 BOM이 있으면 첫 줄의 #이 주석으로 읽히지 않는다(CI에서 확인했다).
+# 그래서 이 파일을 Windows PowerShell 5.1에서 파일로 실행하면 한글이 시스템 코드 페이지로 읽혀 문법 오류가 날 수 있다. 지원하는
+# 방법은 irm으로 받아 iex로 실행하는 것뿐이다(GitHub이 charset=utf-8로 보낸다). Windows는 기본 실행 정책이 Restricted라 받은
+# .ps1 파일은 원래 실행되지 않는다.
 & {
   $ErrorActionPreference = 'Stop'
   # Windows PowerShell 5.1은 진행 표시를 그리느라 받기가 매우 느려진다

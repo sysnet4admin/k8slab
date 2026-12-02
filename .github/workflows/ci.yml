@@ -98,19 +98,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         # run 내용은 Windows PowerShell 5.1이 시스템 코드 페이지로 읽는 임시 파일이 되므로 ASCII만 사용한다.
-        # push에서는 수강생과 같은 경로(GitHub 원본 주소를 irm으로 받아 iex)로 실행하고, 파일로 받아 실행하는 경우도 시험한다
+        # push에서는 수강생과 같은 경로(GitHub 원본 주소를 irm으로 받아 iex)로 실행한다. 2번 실행해 PATH에 1번만 들어가는지 본다
         run: |
           Start-Process python -ArgumentList '-m','http.server','8765','--directory','dist' -WindowStyle Hidden
           Start-Sleep 3
           $env:K8SLAB_DOWNLOAD_URL = 'http://127.0.0.1:8765'
           $env:K8SLAB_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
-          if ('${{ github.event_name }}' -eq 'push') {
-            irm 'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1' | iex
-          } else {
-            Get-Content -Raw -Encoding UTF8 install.ps1 | Invoke-Expression
+          foreach ($i in 1, 2) {
+            if ('${{ github.event_name }}' -eq 'push') {
+              irm 'https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/install.ps1' | iex
+            } else {
+              Get-Content -Raw -Encoding UTF8 install.ps1 | Invoke-Expression
+            }
           }
-          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
-          if ($LASTEXITCODE -ne 0) { throw 'install.ps1 failed when run as a file' }
           k8slab --version
           if ($LASTEXITCODE -ne 0) { throw 'k8slab --version failed' }
           $entries = (Get-ItemProperty HKCU:\Environment).Path -split ';' | Where-Object { $_ -eq "$env:RUNNER_TEMP\bin" }

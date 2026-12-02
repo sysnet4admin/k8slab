@@ -1,5 +1,5 @@
-# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
-# Vagrantfile에서 만들었다(k8slab convert).
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽습니다.
+# Vagrantfile에서 만들었습니다(k8slab convert).
 
 [lab]
 box = "sysnet4admin/Ubuntu-k8s"

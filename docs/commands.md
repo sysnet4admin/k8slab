@@ -51,7 +51,7 @@ w1-k8s-1.35.0             not created (virtualbox)
 
 ## destroy (`action_destroy`, `plugins/commands/destroy/command.rb`)
 
-- `-f`가 없으면 VM마다 묻는다: `<노드>: VM을 지울까요? [y/N]`. 표준 입력이 터미널이 아니면 묻지 않고 멈춘다(베이그런트도 오류).
+- `-f`가 없으면 VM마다 묻는다: `<노드>: VM을 지우시겠습니까? [y/N]`. 표준 입력이 터미널이 아니면 묻지 않고 멈춘다(베이그런트도 오류).
   모두 거절하면 1, 일부만 거절하면 2로 끝난다(베이그런트와 같다).
 - 위 `halt`의 `-f`와 같이 종료한다(베이그런트 기본값 `force_halt: true`). 그다음 `unregistervm --delete`, 상태에서 그 노드를 지운다.
   inaccessible인 VM은 지우지 않고 건너뛴다.

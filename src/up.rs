@@ -74,7 +74,7 @@ pub fn load_lab(dir: &Path) -> Result<Lab, String> {
             .map_err(|e| format!("{}: {e}", v.display()));
     }
     Err(format!(
-        "{}에 k8slabfile도 Vagrantfile도 없다",
+        "{}에 k8slabfile도 Vagrantfile도 없습니다",
         dir.display()
     ))
 }
@@ -103,7 +103,7 @@ pub fn choose_port(
         .find(|p| !in_use(*p))
         .map(|p| (p, true))
         .ok_or_else(|| {
-            format!("SSH 포트 {first}번을 사용할 수 없고 2200~2250번에도 빈 포트가 없다")
+            format!("SSH 포트 {first}번을 사용할 수 없고 2200~2250번에도 빈 포트가 없습니다")
         })
 }
 
@@ -161,7 +161,7 @@ fn ensure_networks<R: Runner>(
             .find(|b| b.up && network(b.ip, b.mask) == lab_net)
         {
             return Err(format!(
-                "{}.0/24 대역을 호스트의 네트워크({}, {})가 사용하고 있다. 호스트 전용 네트워크와 대역이 겹치면 VM에 접속할 수 없다",
+                "{}.0/24 대역을 호스트의 네트워크({}, {})가 사용하고 있습니다. 호스트 전용 네트워크와 대역이 겹치면 VM에 접속할 수 없습니다",
                 subnet_text(s),
                 b.name,
                 b.ip
@@ -185,7 +185,7 @@ fn ensure_networks<R: Runner>(
                 .create_host_only_if(Ipv4Addr::new(s[0], s[1], s[2], 1))?
         };
         println!(
-            "==> 호스트 전용 네트워크를 만들었다: {name} ({}.0/24)",
+            "==> 호스트 전용 네트워크를 만들었습니다: {name} ({}.0/24)",
             subnet_text(s)
         );
         out.insert(s, name);
@@ -278,7 +278,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
     let (major, minor) = env.vbox.version()?;
     if (major, minor) < (7, 1) {
         return Err(format!(
-            "VirtualBox {major}.{minor}은 지원하지 않는다. 7.1 이상을 설치한다"
+            "VirtualBox {major}.{minor}은 지원하지 않습니다. 7.1 이상을 설치하세요"
         ));
     }
 
@@ -315,7 +315,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
             None => boxes::fetch(
                 env.box_roots
                     .first()
-                    .ok_or("box를 둘 곳이 없다(홈 폴더를 찾지 못했다)")?,
+                    .ok_or("box를 둘 곳이 없습니다(홈 폴더를 찾지 못했습니다)")?,
                 &lab.box_name,
                 lab.box_url.as_deref(),
                 lab.box_version.as_deref(),
@@ -342,7 +342,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         let info = match info {
             Some(i) => i,
             None => {
-                let (base_vm, b) = base.as_ref().expect("만들 노드가 있으면 준비했다");
+                let (base_vm, b) = base.as_ref().expect("만들 노드가 있으면 준비했습니다");
                 create(env, dir, &mut state, node, &vm_name, base_vm, b)?
             }
         };
@@ -357,7 +357,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         let mut provision_now = !opts.no_provision && provision == Provision::None;
         let (port, configure) = match info.state {
             VmState::Running => {
-                println!("==> {}: 이미 실행 중이다", node.name);
+                println!("==> {}: 이미 실행 중입니다", node.name);
                 let port = ssh_port_of(&info);
                 if let (true, Some(p)) = (provision_now, port) {
                     wait(env, &info.uuid, p)?;
@@ -369,11 +369,11 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                 let port = ssh_port_of(&info);
                 if let Some(p) = port.filter(|p| in_use(*p)) {
                     return Err(format!(
-                        "{}: 저장된 상태의 VM이 사용할 SSH 포트 {p}번을 다른 프로그램이 사용하고 있다",
+                        "{}: 저장된 상태의 VM이 사용할 SSH 포트 {p}번을 다른 프로그램이 사용하고 있습니다",
                         node.name
                     ));
                 }
-                println!("==> {}: 저장된 상태에서 다시 시작한다", node.name);
+                println!("==> {}: 저장된 상태에서 다시 시작합니다", node.name);
                 env.vbox.start(&info.uuid)?;
                 if let Some(p) = port {
                     taken.insert(p);
@@ -382,7 +382,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                 (port, false)
             }
             VmState::Paused => {
-                println!("==> {}: 일시 정지를 푼다", node.name);
+                println!("==> {}: 일시 정지를 풉니다", node.name);
                 env.vbox.resume(&info.uuid)?;
                 provision_now = false;
                 (None, false)
@@ -396,7 +396,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         let configure = configure && (node.hostname.is_some() || node.ip.is_some());
         if configure || provision_now {
             let port =
-                port.ok_or_else(|| format!("{}: VM에 SSH 포트 규칙(ssh)이 없다", node.name))?;
+                port.ok_or_else(|| format!("{}: VM에 SSH 포트 규칙(ssh)이 없습니다", node.name))?;
             let mut remote = (env.connect)(port)?;
             if configure {
                 configure_guest(env, &mut *remote, node)?;
@@ -407,7 +407,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         }
         if opts.no_provision && provision == Provision::None {
             println!(
-                "==> {}: --no-provision이라 프로비저닝하지 않는다",
+                "==> {}: --no-provision이라 프로비저닝하지 않습니다",
                 node.name
             );
         }
@@ -428,13 +428,13 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
             let full = dir.join(path);
             if full.is_dir() {
                 return Err(format!(
-                    "{}: {what}가 폴더다(폴더 복사는 지원하지 않는다): {}",
+                    "{}: {what}가 폴더입니다(폴더 복사는 지원하지 않습니다): {}",
                     node.name,
                     full.display()
                 ));
             }
             if !full.is_file() {
-                return Err(format!("{}: {what}가 없다: {}", node.name, full.display()));
+                return Err(format!("{}: {what}가 없습니다: {}", node.name, full.display()));
             }
         }
     }
@@ -446,7 +446,7 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
 fn configure_guest<R: Runner>(env: &Env<R>, r: &mut dyn Remote, node: &Node) -> Result<(), String> {
     if let Some(h) = &node.hostname {
         if guest::change_host_name(r, h)? {
-            println!("==> {}: 호스트 이름을 {h}(으)로 바꿨다", node.name);
+            println!("==> {}: 호스트 이름을 {h}(으)로 바꿨습니다", node.name);
         }
     }
     if let Some(ip) = node.ip {
@@ -517,8 +517,8 @@ fn run_provision(
         printer.flush();
         if code != 0 {
             return Err(format!(
-                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했다. 출력은 위에 있다. \
-                 베이그런트처럼 다음 up에서도 다시 하지 않는다. 다시 하려면 VM을 지우고 up을 실행한다",
+                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했습니다. 출력은 위에 있습니다. \
+                 베이그런트처럼 다음 up에서도 다시 하지 않습니다. 다시 하려면 k8slab destroy로 VM을 지우고 k8slab up을 실행하세요",
                 node.name
             ));
         }
@@ -540,7 +540,7 @@ fn find_vm<R: Runner>(
                 return Ok(Some(info));
             }
             println!(
-                "==> {}: 기록된 VM이 없어(밖에서 지움) 새로 만든다",
+                "==> {}: 기록된 VM이 없어(밖에서 지움) 새로 만듭니다",
                 node.name
             );
         } else if let Some(info) = env.vbox.info(&s.vm)? {
@@ -560,8 +560,8 @@ fn find_vm<R: Runner>(
     }
     if env.vbox.info(vm_name)?.is_some() {
         return Err(format!(
-            "VirtualBox에 같은 이름의 VM이 이미 있다: {vm_name}. 다른 실습 폴더나 베이그런트가 만든 VM이다. \
-             베이그런트가 만들었으면 그 폴더에서 vagrant destroy로 지운 뒤 다시 실행한다"
+            "VirtualBox에 같은 이름의 VM이 이미 있습니다: {vm_name}. 다른 실습 폴더나 베이그런트가 만든 VM입니다. \
+             베이그런트가 만들었으면 그 폴더에서 vagrant destroy로 지운 뒤 다시 실행하세요"
         ));
     }
     Ok(None)
@@ -599,7 +599,7 @@ fn create<R: Runner>(
     let info = env
         .vbox
         .info(&uuid)?
-        .ok_or_else(|| format!("만든 VM을 찾지 못했다: {vm_name}"))?;
+        .ok_or_else(|| format!("만든 VM을 찾지 못했습니다: {vm_name}"))?;
     if let Some(mac) = &b.base_mac {
         env.vbox
             .modify(&info.uuid, &["--macaddress1".into(), mac.clone()])?;
@@ -645,7 +645,7 @@ fn boot<R: Runner>(
     let (port, changed) = choose_port(node.ssh_port, in_use)?;
     if changed {
         println!(
-            "알림: {}의 SSH 포트 {}번을 다른 프로그램이 사용하고 있어 {port}번으로 바꿨다",
+            "알림: {}의 SSH 포트 {}번을 다른 프로그램이 사용하고 있어 {port}번으로 바꿨습니다",
             node.name,
             node.ssh_port.unwrap_or(2222)
         );
@@ -685,7 +685,7 @@ mod tests {
         let pos = |port: u16, needle: &str| {
             sent.iter()
                 .position(|(p, t)| *p == port && t.contains(needle))
-                .unwrap_or_else(|| panic!("{port}에 보내지 않았다: {needle}"))
+                .unwrap_or_else(|| panic!("{port}에 보내지 않았습니다: {needle}"))
         };
         // 컨트롤 플레인: 호스트 이름, 고정 IP, script, inline, copy 순서. 그다음 워커
         let order = [
@@ -786,7 +786,7 @@ mod tests {
         assert!(err.contains("w1") && err.contains("w.sh"), "{err}");
         assert!(
             fake.log.borrow().is_empty(),
-            "VBoxManage를 실행하지 않아야 한다"
+            "VBoxManage를 실행하지 않아야 합니다"
         );
 
         std::fs::create_dir(dir.join("w.sh")).unwrap();

@@ -8,12 +8,12 @@ use std::process::Command;
 
 /// k8slab의 SSH 키
 pub fn key_path() -> Result<PathBuf, String> {
-    let home = boxes::home().ok_or("홈 폴더를 찾지 못했다")?;
+    let home = boxes::home().ok_or("홈 폴더를 찾지 못했습니다")?;
     Ok(home.join(".k8slab").join("ssh").join("id_ed25519"))
 }
 
-const NO_OPENSSH: &str = "OpenSSH 클라이언트(ssh, ssh-keygen)를 찾지 못했다. macOS에는 들어 있다. Windows는 설정 > 시스템 > \
-                          선택적 기능에서 OpenSSH 클라이언트를 추가한다";
+const NO_OPENSSH: &str = "OpenSSH 클라이언트(ssh, ssh-keygen)를 찾지 못했습니다. macOS에는 들어 있습니다. Windows는 설정 > 시스템 > \
+                          선택적 기능에서 OpenSSH 클라이언트를 추가합니다";
 
 /// 키가 없으면 `ssh-keygen`으로 만든다. 공개 키(1줄)를 돌려준다. `ssh-keygen`이 만든 파일은 Windows에서도 OpenSSH가 받는
 /// 권한으로 만들어진다.
@@ -23,7 +23,7 @@ const NO_OPENSSH: &str = "OpenSSH 클라이언트(ssh, ssh-keygen)를 찾지 못
 /// 않는다). macOS와 Linux에서는 베이그런트처럼 접속할 때마다 개인 키 권한을 0600으로 맞춘다(권한이 넓으면 ssh가 키를
 /// 사용하지 않고 비밀번호를 묻는다)
 pub fn ensure_key(key: &Path) -> Result<String, String> {
-    let dir = key.parent().ok_or("키 폴더가 없다")?;
+    let dir = key.parent().ok_or("키 폴더가 없습니다")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
     let public = key.with_extension("pub");
     let lock_path = key.with_extension("lock");
@@ -45,7 +45,7 @@ pub fn ensure_key(key: &Path) -> Result<String, String> {
             })?;
         if !out.status.success() {
             return Err(format!(
-                "ssh-keygen이 실패했다: {}",
+                "ssh-keygen이 실패했습니다: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
@@ -64,7 +64,7 @@ pub fn ensure_key(key: &Path) -> Result<String, String> {
 /// 공개 키를 vagrant 사용자의 `authorized_keys`에 넣는다. 이미 있으면 그대로 둔다
 pub fn install_key(r: &mut dyn Remote, public: &str) -> Result<(), String> {
     if public.contains('\'') || public.contains('\n') {
-        return Err(format!("공개 키 형식이 이상하다: {public}"));
+        return Err(format!("공개 키 형식이 이상합니다: {public}"));
     }
     let q = format!("'{public}'");
     let cmd = format!(
@@ -75,7 +75,7 @@ pub fn install_key(r: &mut dyn Remote, public: &str) -> Result<(), String> {
     let code = guest::execute(r, false, &cmd, &mut |_, d| out.extend_from_slice(d))?;
     if code != 0 {
         return Err(format!(
-            "VM에 SSH 키를 넣지 못했다: {}",
+            "VM에 SSH 키를 넣지 못했습니다: {}",
             String::from_utf8_lossy(&out).trim()
         ));
     }
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn makes_one_key_even_when_called_together() {
         if Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("ssh-keygen이 없어 건너뛴다");
+            eprintln!("ssh-keygen이 없어 건너뜁니다");
             return;
         }
         let dir = std::env::temp_dir().join(format!("k8slab-keytest-{}", std::process::id()));

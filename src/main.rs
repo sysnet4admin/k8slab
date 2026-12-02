@@ -124,9 +124,9 @@ fn with_lab<T>(
     f: impl FnOnce(&up::Env<vbox::VBoxManage>, &Path, &lab::Lab) -> Result<T, String>,
 ) -> Result<T, String> {
     if !cfg!(any(target_os = "macos", windows)) {
-        return Err("k8slab은 Windows와 macOS에서만 VM을 다룬다".into());
+        return Err("k8slab은 Windows와 macOS에서만 VM을 다룹니다".into());
     }
-    let dir = std::env::current_dir().map_err(|e| format!("현재 폴더를 읽지 못했다: {e}"))?;
+    let dir = std::env::current_dir().map_err(|e| format!("현재 폴더를 읽지 못했습니다: {e}"))?;
     let lab = up::load_lab(&dir)?;
     f(&env()?, &dir, &lab)
 }
@@ -188,7 +188,7 @@ fn main() -> ExitCode {
         }
         Cmd::Convert { dir, force, check } => {
             if dir.is_file() {
-                eprintln!("폴더를 지정한다(파일을 지정했다): {}", dir.display());
+                eprintln!("폴더를 지정하세요(파일을 지정했습니다): {}", dir.display());
                 return if check {
                     ExitCode::from(2)
                 } else {
@@ -228,7 +228,7 @@ fn convert(dir: &Path, force: bool) -> Result<(), String> {
     let out = dir.join("k8slabfile");
     if out.exists() && !force {
         return Err(format!(
-            "{}이 이미 있다. 덮어쓰려면 --force를 붙인다",
+            "{}이 이미 있습니다. 덮어쓰려면 --force를 붙이세요",
             out.display()
         ));
     }
@@ -238,7 +238,7 @@ fn convert(dir: &Path, force: bool) -> Result<(), String> {
     print_notes(&notes);
     let nodes = lab::parse(&text)?.nodes.len();
     std::fs::write(&out, text).map_err(|e| format!("{} 저장 실패: {e}", out.display()))?;
-    println!("{}을 만들었다(노드 {nodes}개)", out.display());
+    println!("{}을 만들었습니다(노드 {nodes}개)", out.display());
     Ok(())
 }
 
@@ -257,11 +257,11 @@ fn convert_check(dir: &Path) -> ExitCode {
         Ok((got, want, notes)) => match lab::first_diff("k8slabfile", &got, "Vagrantfile", &want) {
             Some(d) => {
                 print_notes(&notes);
-                println!("다르다. {d}");
+                println!("다릅니다. {d}");
                 ExitCode::from(1)
             }
             None => {
-                println!("같다(노드 {}개)", got.nodes.len());
+                println!("같습니다(노드 {}개)", got.nodes.len());
                 ExitCode::SUCCESS
             }
         },
@@ -322,7 +322,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             use std::io::{IsTerminal, Write};
             if !std::io::stdin().is_terminal() {
                 return Err(
-                    "묻지 않고 지우려면 --force(-f)를 붙인다(입력이 터미널이 아니다)".into(),
+                    "묻지 않고 지우려면 --force(-f)를 붙이세요(입력이 터미널이 아닙니다)".into(),
                 );
             }
             print!("{q}");
@@ -330,7 +330,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             let mut a = String::new();
             std::io::stdin()
                 .read_line(&mut a)
-                .map_err(|e| format!("입력을 읽지 못했다: {e}"))?;
+                .map_err(|e| format!("입력을 읽지 못했습니다: {e}"))?;
             Ok(matches!(a.trim(), "y" | "Y" | "yes" | "YES"))
         }),
     })
@@ -373,23 +373,23 @@ fn ssh_run(
         None => {
             let all: Vec<_> = lab.nodes.iter().map(|n| n.name.as_str()).collect();
             return Err(format!(
-                "노드가 여러 대라 이름을 지정해야 한다(있는 노드: {})",
+                "노드가 여러 대라 이름을 지정해야 합니다(있는 노드: {})",
                 all.join(", ")
             ));
         }
     };
     let state = k8slab::state::State::load(dir)?;
     let info = up::existing_vm(env, &state, node)?
-        .ok_or_else(|| format!("{}: VM이 없다. 먼저 k8slab up을 실행한다", node.name))?;
+        .ok_or_else(|| format!("{}: VM이 없습니다. 먼저 k8slab up을 실행하세요", node.name))?;
     if info.state != vbox::VmState::Running {
         return Err(format!(
-            "{}: VM이 실행 중이 아니다({}). 먼저 k8slab up을 실행한다",
+            "{}: VM이 실행 중이 아닙니다({}). 먼저 k8slab up을 실행하세요",
             node.name,
             info.state.as_str()
         ));
     }
     let port =
-        up::ssh_port_of(&info).ok_or_else(|| format!("{}: SSH 포트 규칙이 없다", node.name))?;
+        up::ssh_port_of(&info).ok_or_else(|| format!("{}: SSH 포트 규칙이 없습니다", node.name))?;
     let key = sshcmd::key_path()?;
     let public = sshcmd::ensure_key(&key)?;
     sshcmd::install_key(&mut *(env.connect)(port)?, &public)?;

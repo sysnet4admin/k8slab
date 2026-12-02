@@ -57,7 +57,7 @@ impl VBoxManage {
             .map(|d| d.join(exe))
             .find(|p| p.is_file())
             .map(|path| VBoxManage { path })
-            .ok_or_else(|| "VBoxManage를 찾지 못했다. VirtualBox를 설치한다".into())
+            .ok_or_else(|| "VBoxManage를 찾지 못했습니다. VirtualBox를 설치하세요".into())
     }
 }
 
@@ -244,7 +244,7 @@ impl<R: Runner> Vbox<R> {
             .filter(|_| out.contains("successfully created"))
             .ok_or_else(|| {
                 format!(
-                    "만든 호스트 전용 어댑터의 이름을 읽지 못했다: {}",
+                    "만든 호스트 전용 어댑터의 이름을 읽지 못했습니다: {}",
                     out.trim()
                 )
             })?
@@ -380,7 +380,7 @@ fn parse_version(s: &str) -> Result<(u32, u32), String> {
     let n = |p: Option<&str>| p.and_then(|x| x.parse::<u32>().ok());
     match (n(parts.next()), n(parts.next())) {
         (Some(a), Some(b)) => Ok((a, b)),
-        _ => Err(format!("VirtualBox 버전을 읽지 못했다: {:?}", s.trim())),
+        _ => Err(format!("VirtualBox 버전을 읽지 못했습니다: {:?}", s.trim())),
     }
 }
 
@@ -415,7 +415,7 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
     let m = machine_readable(s);
     let get = |k: &str| {
         m.get(k).cloned().ok_or(format!(
-            "showvminfo에 {k}가 없다(VirtualBox가 VM 파일에 접근하지 못하는 상태일 수 있다)"
+            "showvminfo에 {k}가 없습니다(VirtualBox가 VM 파일에 접근하지 못하는 상태일 수 있습니다)"
         ))
     };
     // VM 파일에 접근하지 못하면 이름과 UUID만 나온다(베이그런트 `read_state`의 :inaccessible)

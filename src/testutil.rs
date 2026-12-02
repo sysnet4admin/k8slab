@@ -334,7 +334,7 @@ pub(crate) fn env_with<'a>(
             host_only_net,
             port_busy: Box::new(move |p| busy.contains(&p)),
             wait_ssh: Box::new(move |p, _, alive| {
-                assert!(alive(), "SSH를 기다릴 때는 VM이 실행 중이어야 한다");
+                assert!(alive(), "SSH를 기다릴 때는 VM이 실행 중이어야 합니다");
                 w.borrow_mut().push(p);
                 Ok(())
             }),

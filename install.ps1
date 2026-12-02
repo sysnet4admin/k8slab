@@ -54,7 +54,7 @@
     } | Select-Object -First 1
     $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
     if (-not $expected) { throw "k8slab 설치 실패: SHA256SUMS에 $file 항목이 없습니다." }
-    if ($expected -ne $actual) { throw 'k8slab 설치 실패: 받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 봅니다.' }
+    if ($expected -ne $actual) { throw 'k8slab 설치 실패: 받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 보세요.' }
 
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
@@ -62,7 +62,7 @@
     try {
       Copy-Item -Force (Join-Path $tmp 'k8slab.exe') $exe
     } catch {
-      throw "k8slab 설치 실패: 다음 파일을 바꾸지 못했습니다: $exe. 실행 중인 k8slab을 끝낸 뒤 다시 실행합니다."
+      throw "k8slab 설치 실패: 다음 파일을 바꾸지 못했습니다: $exe. 실행 중인 k8slab을 끝낸 뒤 다시 실행하세요."
     }
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

@@ -99,7 +99,7 @@ pub fn read(src: &str) -> Result<Template, String> {
         for (k, val) in table(v, "[vars]")? {
             if !placeholder::valid_name(k) {
                 return Err(format!(
-                    "[vars]의 이름으로 사용할 수 없다: {k:?}. 영문, 숫자, _만 사용하고 i는 count의 순번이라 사용할 수 없다"
+                    "[vars]의 이름으로 사용할 수 없습니다: {k:?}. 영문, 숫자, _만 사용하고 i는 count의 순번이라 사용할 수 없습니다"
                 ));
             }
             let value = match val {
@@ -107,7 +107,7 @@ pub fn read(src: &str) -> Result<Template, String> {
                 Value::String(s) => Var::Str(s.clone()),
                 other => {
                     return Err(format!(
-                        "[vars]의 {k}: 정수나 문자열이어야 한다: {}",
+                        "[vars]의 {k}: 정수나 문자열이어야 합니다: {}",
                         other.type_str()
                     ))
                 }
@@ -120,10 +120,10 @@ pub fn read(src: &str) -> Result<Template, String> {
         }
     }
 
-    let l = table(t.get("lab").ok_or("[lab]이 없다")?, "[lab]")?;
+    let l = table(t.get("lab").ok_or("[lab]이 없습니다")?, "[lab]")?;
     only_keys(l, &["box", "box_url", "box_version", "group"], "[lab]")?;
     let lab = LabT {
-        box_name: string(l.get("box"), "[lab]의 box")?.ok_or("[lab]에 box가 없다")?,
+        box_name: string(l.get("box"), "[lab]의 box")?.ok_or("[lab]에 box가 없습니다")?,
         box_url: string(l.get("box_url"), "[lab]의 box_url")?,
         box_version: string(l.get("box_version"), "[lab]의 box_version")?,
         group: string(l.get("group"), "[lab]의 group")?,
@@ -131,9 +131,9 @@ pub fn read(src: &str) -> Result<Template, String> {
 
     let nodes = t
         .get("node")
-        .ok_or("[[node]]가 없다")?
+        .ok_or("[[node]]가 없습니다")?
         .as_array()
-        .ok_or("node는 [[node]] 목록이어야 한다")?
+        .ok_or("node는 [[node]] 목록이어야 합니다")?
         .iter()
         .enumerate()
         .map(|(k, n)| read_node(n).map_err(|e| format!("[[node]] {}번째: {e}", k + 1)))
@@ -162,7 +162,7 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
         None => Vec::new(),
         Some(p) => p
             .as_array()
-            .ok_or("provision은 목록이어야 한다")?
+            .ok_or("provision은 목록이어야 합니다")?
             .iter()
             .enumerate()
             .map(|(k, p)| read_provision(p).map_err(|e| format!("provision {}번째: {e}", k + 1)))
@@ -170,7 +170,7 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
     };
     Ok(NodeT {
         count: num(n.get("count"), "count")?,
-        name: string(n.get("name"), "name")?.ok_or("name이 없다")?,
+        name: string(n.get("name"), "name")?.ok_or("name이 없습니다")?,
         vm_name: string(n.get("vm_name"), "vm_name")?,
         hostname: string(n.get("hostname"), "hostname")?,
         cpus: num(n.get("cpus"), "cpus")?,
@@ -199,32 +199,32 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
         .count()
         != 1
     {
-        return Err("script, inline, copy 중 1개만 지정해야 한다".into());
+        return Err("script, inline, copy 중 1개만 지정해야 합니다".into());
     }
     if copy.is_none() && p.contains_key("to") {
-        return Err("to는 copy에만 지정한다".into());
+        return Err("to는 copy에만 지정할 수 있습니다".into());
     }
     if script.is_none() && (p.contains_key("args") || p.contains_key("env")) {
-        return Err("args와 env는 script에만 지정한다".into());
+        return Err("args와 env는 script에만 지정할 수 있습니다".into());
     }
     let p = if let Some(path) = script {
         let args = match p.get("args") {
             None => Vec::new(),
             Some(a) => a
                 .as_array()
-                .ok_or("args는 문자열 목록이어야 한다")?
+                .ok_or("args는 문자열 목록이어야 합니다")?
                 .iter()
                 .map(|x| {
                     x.as_str()
                         .map(String::from)
-                        .ok_or("args는 문자열 목록이어야 한다")
+                        .ok_or("args는 문자열 목록이어야 합니다")
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         };
         let mut env = BTreeMap::new();
         if let Some(e) = p.get("env") {
             for (k, v) in table(e, "env")? {
-                let v = v.as_str().ok_or("env 값은 문자열이어야 한다")?;
+                let v = v.as_str().ok_or("env 값은 문자열이어야 합니다")?;
                 env.insert(k.clone(), v.to_string());
             }
         }
@@ -232,8 +232,8 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
     } else if let Some(command) = inline {
         Provision::Inline { command }
     } else {
-        let source = copy.expect("위에서 3가지 중 1개임을 확인했다");
-        let to = string(p.get("to"), "to")?.ok_or("copy에는 to(게스트 경로)가 필요하다")?;
+        let source = copy.expect("위에서 3가지 중 1개임을 확인했습니다");
+        let to = string(p.get("to"), "to")?.ok_or("copy에는 to(게스트 경로)가 필요합니다")?;
         Provision::Copy { source, to }
     };
     Ok(ProvT { p, comment: None })
@@ -266,11 +266,11 @@ pub fn expand(t: &Template) -> Result<Lab, String> {
             Some(c) => {
                 let count = int(c, &top).map_err(|e| at(format!("count: {e}")))?;
                 if count < 0 {
-                    return Err(at(format!("count가 0보다 작다: {count}")));
+                    return Err(at(format!("count가 0보다 작습니다: {count}")));
                 }
                 // 호스트 전용 네트워크 1개(/24)에 들어가는 수를 넘으면 오타로 본다
                 if count > MAX_COUNT {
-                    return Err(at(format!("count가 너무 크다: {count}({MAX_COUNT} 이하)")));
+                    return Err(at(format!("count가 너무 큽니다: {count}({MAX_COUNT} 이하)")));
                 }
                 for i in 1..=count {
                     let scope = Scope {
@@ -303,7 +303,7 @@ fn expand_node(n: &NodeT, scope: &Scope) -> Result<Node, String> {
         None => None,
         Some(v) => Some(
             v.parse::<Ipv4Addr>()
-                .map_err(|_| format!("ip가 IPv4 주소가 아니다: {v:?}"))?,
+                .map_err(|_| format!("ip가 IPv4 주소가 아닙니다: {v:?}"))?,
         ),
     };
     let int_of = |v: &Option<Num>, what: &str| -> Result<Option<i64>, String> {
@@ -312,11 +312,11 @@ fn expand_node(n: &NodeT, scope: &Scope) -> Result<Node, String> {
             .transpose()
     };
     let u32_of = |v: Option<i64>, what: &str| {
-        v.map(|x| u32::try_from(x).map_err(|_| format!("{what}: 범위를 벗어난다: {x}")))
+        v.map(|x| u32::try_from(x).map_err(|_| format!("{what}: 범위를 벗어납니다: {x}")))
             .transpose()
     };
     let ssh_port = int_of(&n.ssh_port, "ssh_port")?
-        .map(|x| u16::try_from(x).map_err(|_| format!("ssh_port가 포트 번호가 아니다: {x}")))
+        .map(|x| u16::try_from(x).map_err(|_| format!("ssh_port가 포트 번호가 아닙니다: {x}")))
         .transpose()?;
     let provision = n
         .provision
@@ -367,12 +367,12 @@ fn int(v: &Num, scope: &Scope) -> Result<i64, String> {
 pub fn write(t: &Template) -> String {
     let mut s = String::new();
     s.push_str(
-        "# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.\n",
+        "# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽습니다.\n",
     );
     let has_vars = t.vars.iter().any(|l| matches!(l, VarLine::Var { .. }));
-    s.push_str("# Vagrantfile에서 만들었다(k8slab convert).");
+    s.push_str("# Vagrantfile에서 만들었습니다(k8slab convert).");
     if has_vars {
-        s.push_str(" [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.");
+        s.push_str(" [vars]의 값을 바꾸면 노드 설정이 따라 바뀝니다.");
     }
     s.push('\n');
     if !t.vars.is_empty() {
@@ -526,14 +526,14 @@ fn key(k: &str) -> String {
 }
 
 fn table<'a>(v: &'a Value, what: &str) -> Result<&'a Table, String> {
-    v.as_table().ok_or_else(|| format!("{what}: 표여야 한다"))
+    v.as_table().ok_or_else(|| format!("{what}: 표여야 합니다"))
 }
 
 fn string(v: Option<&Value>, what: &str) -> Result<Option<String>, String> {
     match v {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(other) => Err(format!("{what}: 문자열이어야 한다: {}", other.type_str())),
+        Some(other) => Err(format!("{what}: 문자열이어야 합니다: {}", other.type_str())),
     }
 }
 
@@ -543,7 +543,7 @@ fn num(v: Option<&Value>, what: &str) -> Result<Option<Num>, String> {
         Some(Value::Integer(n)) => Ok(Some(Num::Int(*n))),
         Some(Value::String(s)) => Ok(Some(Num::Str(s.clone()))),
         Some(other) => Err(format!(
-            "{what}: 정수나 문자열이어야 한다: {}",
+            "{what}: 정수나 문자열이어야 합니다: {}",
             other.type_str()
         )),
     }
@@ -553,7 +553,7 @@ fn only_keys(t: &Table, allowed: &[&str], what: &str) -> Result<(), String> {
     for k in t.keys() {
         if !allowed.contains(&k.as_str()) {
             return Err(format!(
-                "{what}에 모르는 키가 있다: {k}(사용할 수 있는 키: {})",
+                "{what}에 모르는 키가 있습니다: {k}(사용할 수 있는 키: {})",
                 allowed.join(", ")
             ));
         }
@@ -678,16 +678,16 @@ ssh_port = "6010{i}"
     fn count_bounds() {
         let nodes = |src: &str| parse(src).map(|l| l.nodes.len());
         assert_eq!(nodes(&SAMPLE.replace("N = 2", "N = 0")), Ok(1));
-        assert!(err(&SAMPLE.replace("N = 2", "N = -1")).contains("0보다 작다"));
-        assert!(err(&SAMPLE.replace("count = \"{N}\"", "count = -1")).contains("0보다 작다"));
-        assert!(err(&SAMPLE.replace("N = 2", "N = 30000000")).contains("너무 크다"));
+        assert!(err(&SAMPLE.replace("N = 2", "N = -1")).contains("0보다 작습니다"));
+        assert!(err(&SAMPLE.replace("count = \"{N}\"", "count = -1")).contains("0보다 작습니다"));
+        assert!(err(&SAMPLE.replace("N = 2", "N = 30000000")).contains("너무 큽니다"));
     }
 
     #[test]
     fn names_the_problem() {
         assert!(err(&SAMPLE.replace("\"w{i}-k8s\"", "\"w{i-k8s\"")).contains('}'));
         assert!(err(&SAMPLE.replace("\"w{i}-k8s\"", "\"awk {print 1}\""))
-            .contains("그대로 적을 수 없다"));
+            .contains("그대로 적을 수 없습니다"));
         assert!(err(&SAMPLE.replace("group =", "grup =")).contains("grup"));
         assert!(err(&SAMPLE.replace("{ copy = ", "{ cpy = \"x\", copy = ")).contains("cpy"));
         assert!(err(&format!("extra = 1\n{SAMPLE}")).contains("extra"));

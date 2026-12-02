@@ -141,14 +141,14 @@ impl Evaluator {
     pub fn run(mut self, prog: &[Stmt]) -> R<J> {
         self.stmts(prog)?;
         if !self.configured {
-            return err(0, "Vagrant.configure를 찾지 못했다");
+            return err(0, "Vagrant.configure를 찾지 못했습니다");
         }
         // define 없이 config.vm에 바로 설정하면 베이그런트처럼 "default" VM 하나로 본다.
         // define과 섞어 쓰는 경우는 강의와 책에 없어 지원하지 않는다(tools/oracle.rb와 같은 규칙).
         if self.default_idx.is_some() && self.defined > 0 {
             return err(
                 0,
-                "define과 최상위 config.vm 설정을 함께 쓰는 Vagrantfile은 지원하지 않는다",
+                "define과 최상위 config.vm 설정을 함께 쓰는 Vagrantfile은 지원하지 않습니다",
             );
         }
         let machines: Vec<J> = self.machines.into_iter().map(J::Object).collect();
@@ -254,7 +254,7 @@ impl Evaluator {
             }
             Expr::Range(a, b, ex) => match (self.expr(a)?, self.expr(b)?) {
                 (Val::Int(a), Val::Int(b)) => Val::Range(a, b, *ex),
-                (a, b) => return err(0, format!("정수 범위만 다룬다: {a:?}..{b:?}")),
+                (a, b) => return err(0, format!("정수 범위만 다룹니다: {a:?}..{b:?}")),
             },
             Expr::Backtick(cmd) => {
                 if cmd.trim() == "uname -m" {
@@ -262,7 +262,7 @@ impl Evaluator {
                 } else {
                     return err(
                         0,
-                        format!("Vagrantfile이 지원하지 않는 명령을 실행한다: {cmd}"),
+                        format!("Vagrantfile이 지원하지 않는 명령을 실행합니다: {cmd}"),
                     );
                 }
             }
@@ -283,7 +283,7 @@ impl Evaluator {
                     x.extend(y);
                     Val::Array(x)
                 }
-                (x, y) => return err(0, format!("더할 수 없다: {x:?} + {y:?}")),
+                (x, y) => return err(0, format!("더할 수 없습니다: {x:?} + {y:?}")),
             },
             Expr::Call {
                 recv,
@@ -342,7 +342,7 @@ impl Evaluator {
             (Obj::Vagrant, "configure") => {
                 let b = match block {
                     Some(b) => b,
-                    None => return err(line, "Vagrant.configure에 블록이 없다"),
+                    None => return err(line, "Vagrant.configure에 블록이 없습니다"),
                 };
                 self.configured = true;
                 self.run_block(b, vec![Val::Obj(Obj::RootCfg)])?;
@@ -428,7 +428,7 @@ impl Evaluator {
                                 }
                                 J::Object(m)
                             }
-                            _ => return err(line, "env는 해시여야 한다"),
+                            _ => return err(line, "env는 해시여야 합니다"),
                         },
                         _ => v.plain(),
                     };
@@ -450,7 +450,7 @@ impl Evaluator {
                             other => J::String(other.to_string()),
                         })
                         .collect(),
-                    _ => return err(line, "customize에는 배열을 준다"),
+                    _ => return err(line, "customize에는 배열을 줍니다"),
                 };
                 let prov = self.provider_mut(*i, p);
                 prov.get_mut("customize")
@@ -468,7 +468,7 @@ impl Evaluator {
                     .push(J::String(other.to_string()));
                 Ok(Val::Nil)
             }
-            (o, n) => err(line, format!("{o:?}에는 {n} 메서드가 없다")),
+            (o, n) => err(line, format!("{o:?}에는 {n} 메서드가 없습니다")),
         }
     }
 
@@ -508,7 +508,7 @@ impl Evaluator {
                 self.provider_mut(i, &p).insert(attr.into(), val);
             }
             Val::Obj(Obj::Ignored) | Val::Obj(Obj::RootCfg) | Val::Obj(Obj::Machine(_)) => {}
-            other => return err(line, format!("{other:?}.{attr} = ...은 지원하지 않는다")),
+            other => return err(line, format!("{other:?}.{attr} = ...은 지원하지 않습니다")),
         }
         Ok(())
     }
@@ -569,9 +569,9 @@ fn to_int(v: &Val, line: usize) -> R<i64> {
         Val::Int(n) => Ok(*n),
         Val::Str(s) => s.trim().parse().map_err(|_| EvalError {
             line,
-            msg: format!("정수가 아니다: {s:?}"),
+            msg: format!("정수가 아닙니다: {s:?}"),
         }),
-        other => err(line, format!("정수가 아니다: {other:?}")),
+        other => err(line, format!("정수가 아닙니다: {other:?}")),
     }
 }
 
@@ -623,7 +623,7 @@ fn index(t: &Val, i: &Val) -> R<Val> {
             .find(|(hk, _)| hk == k)
             .map(|(_, v)| v.clone())
             .unwrap_or(Val::Nil)),
-        (t, i) => err(0, format!("인덱스를 지원하지 않는다: {t:?}[{i:?}]")),
+        (t, i) => err(0, format!("인덱스를 지원하지 않습니다: {t:?}[{i:?}]")),
     }
 }
 
@@ -639,7 +639,7 @@ fn value_method(
         (Val::Array(items), "each") | (Val::Array(items), "each_with_index") => {
             let b = block.ok_or_else(|| EvalError {
                 line,
-                msg: "each에 블록이 없다".into(),
+                msg: "each에 블록이 없습니다".into(),
             })?;
             for (k, it) in items.clone().into_iter().enumerate() {
                 let mut a = vec![it];
@@ -653,7 +653,7 @@ fn value_method(
         (Val::Range(a, b, ex), "each") => {
             let blk = block.ok_or_else(|| EvalError {
                 line,
-                msg: "each에 블록이 없다".into(),
+                msg: "each에 블록이 없습니다".into(),
             })?;
             let end = if *ex { *b - 1 } else { *b };
             let mut k = *a;
@@ -666,7 +666,7 @@ fn value_method(
         (Val::Int(n), "times") => {
             let blk = block.ok_or_else(|| EvalError {
                 line,
-                msg: "times에 블록이 없다".into(),
+                msg: "times에 블록이 없습니다".into(),
             })?;
             for k in 0..*n {
                 ev.run_block(blk, vec![Val::Int(k)])?;

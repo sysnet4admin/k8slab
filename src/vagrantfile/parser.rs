@@ -77,7 +77,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Vec<Stmt>, ParseError> {
     };
     let body = p.stmts(&[])?;
     if !matches!(p.cur(), Tok::Eof) {
-        return Err(p.err("여기서 끝나야 한다"));
+        return Err(p.err("여기서 끝나야 합니다"));
     }
     Ok(body)
 }
@@ -123,7 +123,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            Err(self.err(format!("`{p}`가 와야 한다")))
+            Err(self.err(format!("`{p}`가 와야 합니다")))
         }
     }
     fn expect_kw(&mut self, k: &str) -> Result<(), ParseError> {
@@ -131,7 +131,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            Err(self.err(format!("`{k}`가 와야 한다")))
+            Err(self.err(format!("`{k}`가 와야 합니다")))
         }
     }
     fn skip_newlines(&mut self) {
@@ -160,7 +160,7 @@ impl Parser {
             if !(matches!(self.cur(), Tok::Newline | Tok::Eof)
                 || stop.iter().any(|k| self.is_kw(k)))
             {
-                return Err(self.err("문장이 여기서 끝나야 한다"));
+                return Err(self.err("문장이 여기서 끝나야 합니다"));
             }
         }
     }
@@ -206,7 +206,7 @@ impl Parser {
                 }
                 _ => Err(ParseError {
                     line,
-                    msg: "대입할 수 없는 대상이다".into(),
+                    msg: "대입할 수 없는 대상입니다".into(),
                 }),
             };
         }
@@ -287,14 +287,14 @@ impl Parser {
                         // `a.b:`는 문법에 없다
                         return Err(ParseError {
                             line,
-                            msg: format!("메서드 이름 뒤에 `:`가 왔다: {n}"),
+                            msg: format!("메서드 이름 뒤에 `:`가 왔습니다: {n}"),
                         });
                     }
                     Tok::Kw(k) => k.to_string(),
                     other => {
                         return Err(ParseError {
                             line,
-                            msg: format!("메서드 이름이 와야 한다: {other:?}"),
+                            msg: format!("메서드 이름이 와야 합니다: {other:?}"),
                         })
                     }
                 };
@@ -428,7 +428,7 @@ impl Parser {
             loop {
                 match self.bump().tok {
                     Tok::Ident(n) => params.push(n),
-                    other => return Err(self.err(format!("블록 인자 이름이 와야 한다: {other:?}"))),
+                    other => return Err(self.err(format!("블록 인자 이름이 와야 합니다: {other:?}"))),
                 }
                 if self.is_punct(",") {
                     self.bump();
@@ -482,7 +482,7 @@ impl Parser {
                             };
                             let e = sub.expr()?;
                             if !matches!(sub.cur(), Tok::Eof) {
-                                return Err(sub.err("#{ ... } 안에는 식 하나만 둔다"));
+                                return Err(sub.err("#{ ... } 안에는 식 하나만 둡니다"));
                             }
                             segs.push(StrSeg::Expr(e));
                         }
@@ -540,7 +540,7 @@ impl Parser {
             other => {
                 return Err(ParseError {
                     line,
-                    msg: format!("식이 와야 한다: {other:?}"),
+                    msg: format!("식이 와야 합니다: {other:?}"),
                 })
             }
         })

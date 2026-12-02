@@ -151,7 +151,7 @@ impl Lexer {
                 let mut s = String::new();
                 loop {
                     match self.peek(0) {
-                        None => return Err(self.err("` 문자열이 닫히지 않았다")),
+                        None => return Err(self.err("` 문자열이 닫히지 않았습니다")),
                         Some('`') => {
                             self.i += 1;
                             break;
@@ -177,7 +177,7 @@ impl Lexer {
                 }
                 Tok::Int(
                     s.parse()
-                        .map_err(|_| self.err(format!("숫자를 읽지 못했다: {s}")))?,
+                        .map_err(|_| self.err(format!("숫자를 읽지 못했습니다: {s}")))?,
                 )
             } else if ch == ':' && self.peek(1).is_some_and(|c| c.is_alphabetic() || c == '_') {
                 self.i += 1;
@@ -214,7 +214,7 @@ impl Lexer {
             space = false;
         }
         if in_interp {
-            return Err(self.err("#{ ... }가 닫히지 않았다"));
+            return Err(self.err("#{ ... }가 닫히지 않았습니다"));
         }
         Ok(out)
     }
@@ -247,7 +247,7 @@ impl Lexer {
         let mut s = String::new();
         loop {
             match self.peek(0) {
-                None => return Err(self.err("' 문자열이 닫히지 않았다")),
+                None => return Err(self.err("' 문자열이 닫히지 않았습니다")),
                 Some('\'') => {
                     self.i += 1;
                     return Ok(s);
@@ -272,13 +272,13 @@ impl Lexer {
         let mut s = String::new();
         loop {
             match self.peek(0) {
-                None => return Err(self.err("\" 문자열이 닫히지 않았다")),
+                None => return Err(self.err("\" 문자열이 닫히지 않았습니다")),
                 Some('"') => {
                     self.i += 1;
                     break;
                 }
                 Some('\\') => {
-                    let n = self.peek(1).ok_or_else(|| self.err("\\ 뒤가 비었다"))?;
+                    let n = self.peek(1).ok_or_else(|| self.err("\\ 뒤가 비었습니다"))?;
                     self.i += 2;
                     match n {
                         'n' => s.push('\n'),

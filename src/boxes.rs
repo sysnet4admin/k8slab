@@ -141,11 +141,11 @@ pub struct Remote {
 /// box가 있는 가장 높은 버전이다(`lib/vagrant/box_metadata.rb`). 아키텍처가 정확히 같은 것만 선택한다
 pub fn choose(catalog: &str, version: Option<&str>, arch: &str) -> Result<Remote, String> {
     let v: serde_json::Value =
-        serde_json::from_str(catalog).map_err(|e| format!("카탈로그가 JSON이 아니다: {e}"))?;
+        serde_json::from_str(catalog).map_err(|e| format!("카탈로그가 JSON이 아닙니다: {e}"))?;
     let versions = v
         .get("versions")
         .and_then(|x| x.as_array())
-        .ok_or("카탈로그에 versions가 없다")?;
+        .ok_or("카탈로그에 versions가 없습니다")?;
     let field =
         |x: &serde_json::Value, k: &str| x.get(k).and_then(|y| y.as_str()).map(String::from);
     // (버전, 그 버전의 VirtualBox box)
@@ -170,11 +170,11 @@ pub fn choose(catalog: &str, version: Option<&str>, arch: &str) -> Result<Remote
         Some(want) => {
             let (n, p) = found.iter().find(|(n, _)| n == want).ok_or_else(|| {
                 format!(
-                    "카탈로그에 버전 {want}이 없다(있는 버전: {})",
+                    "카탈로그에 버전 {want}이 없습니다(있는 버전: {})",
                     all.join(", ")
                 )
             })?;
-            let p = p.ok_or_else(|| format!("버전 {want}에 {arch}용 VirtualBox box가 없다"))?;
+            let p = p.ok_or_else(|| format!("버전 {want}에 {arch}용 VirtualBox box가 없습니다"))?;
             (n.clone(), p)
         }
         None => found
@@ -182,20 +182,20 @@ pub fn choose(catalog: &str, version: Option<&str>, arch: &str) -> Result<Remote
             .filter_map(|(n, p)| p.map(|p| (n, p)))
             .max_by_key(|(n, _)| version_key(n))
             .map(|(n, p)| (n.clone(), p))
-            .ok_or_else(|| format!("카탈로그에 {arch}용 VirtualBox box가 없다"))?,
+            .ok_or_else(|| format!("카탈로그에 {arch}용 VirtualBox box가 없습니다"))?,
     };
-    let url = field(provider, "url").ok_or_else(|| format!("버전 {ver}의 box에 url이 없다"))?;
+    let url = field(provider, "url").ok_or_else(|| format!("버전 {ver}의 box에 url이 없습니다"))?;
     match field(provider, "checksum_type").as_deref() {
         Some("sha256") => {}
         other => {
             return Err(format!(
-                "버전 {ver}의 box: 지원하지 않는 checksum_type {other:?}. sha256만 확인한다"
+                "버전 {ver}의 box: 지원하지 않는 checksum_type {other:?}. sha256만 확인합니다"
             ))
         }
     }
     let sha256 = field(provider, "checksum")
         .map(|c| c.to_ascii_lowercase())
-        .ok_or_else(|| format!("버전 {ver}의 box에 checksum이 없다"))?;
+        .ok_or_else(|| format!("버전 {ver}의 box에 checksum이 없습니다"))?;
     Ok(Remote {
         version: ver,
         url,
@@ -262,7 +262,7 @@ fn proxy_for(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
 fn agent(url: &str) -> Result<ureq::Agent, String> {
     let proxy = match proxy_for(url, &|k| std::env::var(k).ok()) {
         Some(p) => {
-            Some(ureq::Proxy::new(&p).map_err(|e| format!("프록시 설정({p})을 읽지 못했다: {e}"))?)
+            Some(ureq::Proxy::new(&p).map_err(|e| format!("프록시 설정({p})을 읽지 못했습니다: {e}"))?)
         }
         None => None,
     };
@@ -299,7 +299,7 @@ pub fn fetch(
         .header("Accept", "application/json")
         .call()
         .and_then(|mut r| r.body_mut().read_to_string())
-        .map_err(|e| format!("box 카탈로그({url})를 읽지 못했다: {}", chain(&e)))?;
+        .map_err(|e| format!("box 카탈로그({url})를 읽지 못했습니다: {}", chain(&e)))?;
     let remote = choose(&catalog, version, arch).map_err(|e| format!("{url}: {e}"))?;
     let dest = root
         .join(escape(name))
@@ -315,7 +315,7 @@ pub fn fetch(
     progress.finish();
     result?;
     find_cached(&[root.to_path_buf()], name, Some(&remote.version), arch)
-        .ok_or_else(|| format!("받은 box를 찾지 못했다: {}", dest.display()))
+        .ok_or_else(|| format!("받은 box를 찾지 못했습니다: {}", dest.display()))
 }
 
 /// 읽은 만큼 SHA-256을 계산하고 진행 상황을 알린다
@@ -347,7 +347,7 @@ fn download(
     dest: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
-    let fail = |e: &dyn std::fmt::Display| format!("box({})를 받지 못했다: {e}", remote.url);
+    let fail = |e: &dyn std::fmt::Display| format!("box({})를 받지 못했습니다: {e}", remote.url);
     let parent = dest.parent().unwrap_or(dest);
     std::fs::create_dir_all(parent)
         .map_err(|e| format!("{} 만들기 실패: {e}", parent.display()))?;
@@ -357,7 +357,7 @@ fn download(
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            println!("    다른 k8slab이 같은 box를 받고 있어 끝나기를 기다린다");
+            println!("    다른 k8slab이 같은 box를 받고 있어 끝나기를 기다립니다");
             lock.lock()
                 .map_err(|e| format!("{} 잠그기 실패: {e}", lock_path.display()))?;
         }
@@ -398,7 +398,7 @@ fn download(
         let mut head = [0u8; 2];
         hashing
             .read_exact(&mut head)
-            .map_err(|e| fail(&format!("box 파일이 너무 짧다: {e}")))?;
+            .map_err(|e| fail(&format!("box 파일이 너무 짧습니다: {e}")))?;
         let gzip = head == [0x1f, 0x8b];
         let mut buf = BufReader::with_capacity(1 << 16, (&head[..]).chain(&mut hashing));
         let unpacked = if gzip {
@@ -418,12 +418,12 @@ fn download(
             .collect();
         if got != remote.sha256 {
             return Err(format!(
-                "box의 SHA-256이 카탈로그와 다르다({}). 받은 값 {got}, 카탈로그 {}",
+                "box의 SHA-256이 카탈로그와 다릅니다({}). 받은 값 {got}, 카탈로그 {}",
                 remote.url, remote.sha256
             ));
         }
         if !tmp.join("box.ovf").is_file() {
-            return Err(format!("받은 box에 box.ovf가 없다({})", remote.url));
+            return Err(format!("받은 box에 box.ovf가 없습니다({})", remote.url));
         }
         Ok(())
     })();

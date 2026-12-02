@@ -1,10 +1,10 @@
-# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
-# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽습니다.
+# Vagrantfile에서 만들었습니다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀝니다.
 
 [vars]
 ## configuration variables ##
 # max number of control-plane nodes
-# CP: [vars]에 두지 않고 노드에 값을 직접 적었다
+# CP: [vars]에 두지 않고 노드에 값을 직접 적었습니다
 # max number of worker nodes
 WK = 6
 # Kubespray manages k8s/containerd versions internally.

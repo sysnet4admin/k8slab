@@ -36,7 +36,7 @@ pub fn status<R: Runner>(
     let message = if nodes.len() == 1 {
         describe(&last)
     } else {
-        "이 폴더의 VM 상태다. VM 1대의 자세한 상태는 `k8slab status <이름>`으로 본다.".to_string()
+        "이 폴더의 VM 상태입니다. VM 1대의 자세한 상태는 `k8slab status <이름>`으로 확인하세요.".to_string()
     };
     Ok(format!(
         "Current machine states:\n\n{}\n\n{message}\n",
@@ -47,13 +47,13 @@ pub fn status<R: Runner>(
 /// VM 1대일 때 붙이는 설명
 fn describe(state: &str) -> String {
     match state {
-        "not created" => "VM이 아직 없다. `k8slab up`으로 만든다.",
-        "running" => "VM이 실행 중이다. `k8slab halt`로 종료한다.",
-        "poweroff" => "VM이 꺼져 있다. `k8slab up`으로 다시 시작한다.",
-        "saved" => "VM이 저장된 상태다. `k8slab up`으로 이어서 실행한다.",
-        "paused" => "VM이 일시 정지 상태다. `k8slab up`으로 정지를 푼다.",
-        "aborted" => "VM이 비정상으로 종료됐다. `k8slab up`으로 다시 시작한다.",
-        _ => "VirtualBox에서 VM 상태를 확인한다.",
+        "not created" => "VM이 아직 없습니다. 만들려면 `k8slab up`을 실행하세요.",
+        "running" => "VM이 실행 중입니다. 종료하려면 `k8slab halt`를 실행하세요.",
+        "poweroff" => "VM이 꺼져 있습니다. 다시 시작하려면 `k8slab up`을 실행하세요.",
+        "saved" => "VM이 저장된 상태입니다. 이어서 사용하려면 `k8slab up`을 실행하세요.",
+        "paused" => "VM이 일시 정지 상태입니다. 정지를 풀려면 `k8slab up`을 실행하세요.",
+        "aborted" => "VM이 비정상으로 종료됐습니다. 다시 시작하려면 `k8slab up`을 실행하세요.",
+        _ => "VirtualBox에서 VM 상태를 확인하세요.",
     }
     .to_string()
 }
@@ -79,13 +79,13 @@ fn targets<'a, R: Runner>(
 fn halt_vm<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo, force: bool) -> Result<(), String> {
     match info.state.as_str() {
         "saved" => {
-            println!("==> {}: 저장된 상태를 버린다", node.name);
+            println!("==> {}: 저장된 상태를 버립니다", node.name);
             return env.vbox.discard_state(&info.uuid);
         }
         "paused" => env.vbox.resume(&info.uuid)?,
         "running" => {}
         "gurumeditation" => {
-            println!("==> {}: 전원을 끊는다(gurumeditation)", node.name);
+            println!("==> {}: 전원을 끊습니다(gurumeditation)", node.name);
             return env.vbox.poweroff(&info.uuid);
         }
         _ => return Ok(()),
@@ -93,18 +93,18 @@ fn halt_vm<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo, force: bool) -> 
     if !force && graceful(env, node, info)? {
         return Ok(());
     }
-    println!("==> {}: 전원을 끊는다", node.name);
+    println!("==> {}: 전원을 끊습니다", node.name);
     env.vbox.poweroff(&info.uuid)
 }
 
 /// 정상 종료를 보내고 꺼지기를 기다린다. 꺼졌으면 true
 fn graceful<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo) -> Result<bool, String> {
-    println!("==> {}: 정상 종료를 시도한다", node.name);
+    println!("==> {}: 정상 종료를 시도합니다", node.name);
     let Some(port) = up::ssh_port_of(info) else {
         return Ok(false);
     };
     let Ok(mut r) = (env.connect)(port) else {
-        println!("==> {}: SSH로 접속하지 못해 기다리지 않는다", node.name);
+        println!("==> {}: SSH로 접속하지 못해 기다리지 않습니다", node.name);
         return Ok(false);
     };
     // 종료하며 연결이 끊겨 실패할 수 있다(베이그런트도 무시한다)
@@ -127,7 +127,7 @@ fn inaccessible(node: &Node, info: &VmInfo) -> bool {
         return false;
     }
     eprintln!(
-        "{}: VirtualBox가 VM 파일에 접근하지 못한다(inaccessible). VirtualBox에서 VM을 확인한다. 이 VM은 건너뛴다",
+        "{}: VirtualBox가 VM 파일에 접근하지 못합니다(inaccessible). VirtualBox에서 VM을 확인하세요. 이 VM은 건너뜁니다",
         node.name
     );
     true
@@ -145,7 +145,7 @@ pub fn halt<R: Runner>(
         match info {
             Some(i) if inaccessible(node, &i) => {}
             Some(i) => halt_vm(env, node, &i, force)?,
-            None => println!("==> {}: VM이 없다(not created)", node.name),
+            None => println!("==> {}: VM이 없습니다(not created)", node.name),
         }
     }
     Ok(())
@@ -171,7 +171,7 @@ pub fn destroy<R: Runner>(
     let mut state = State::load(dir)?;
     for (node, info) in targets(env, &state, lab, names)? {
         let Some(info) = info else {
-            println!("==> {}: VM이 없다(not created)", node.name);
+            println!("==> {}: VM이 없습니다(not created)", node.name);
             if state.nodes.remove(&node.name).is_some() {
                 state.save(dir)?;
             }
@@ -182,14 +182,14 @@ pub fn destroy<R: Runner>(
         }
         if !force {
             answer.asked += 1;
-            if !(env.confirm)(&format!("{}: VM을 지울까요? [y/N] ", node.name))? {
+            if !(env.confirm)(&format!("{}: VM을 지우시겠습니까? [y/N] ", node.name))? {
                 answer.declined += 1;
-                println!("==> {}: 지우지 않는다", node.name);
+                println!("==> {}: 지우지 않습니다", node.name);
                 continue;
             }
         }
         halt_vm(env, node, &info, true)?;
-        println!("==> {}: VM과 디스크를 지운다", node.name);
+        println!("==> {}: VM과 디스크를 지웁니다", node.name);
         env.vbox.delete(&info.uuid)?;
         state.nodes.remove(&node.name);
         state.save(dir)?;
@@ -219,20 +219,20 @@ pub fn snapshot_save<R: Runner>(
     let state = State::load(dir)?;
     for node in up::select(lab, &names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
-            println!("==> {}: VM이 없어 건너뛴다(not created)", node.name);
+            println!("==> {}: VM이 없어 건너뜁니다(not created)", node.name);
             continue;
         };
         if env.vbox.has_snapshot(&info.uuid, &snap)? {
             if !force {
                 return Err(format!(
-                    "{}: 같은 이름의 스냅숏이 이미 있다: {snap}. 바꾸려면 --force를 붙인다",
+                    "{}: 같은 이름의 스냅숏이 이미 있습니다: {snap}. 바꾸려면 --force를 붙이세요",
                     node.name
                 ));
             }
-            println!("==> {}: 스냅숏을 지운다: {snap}", node.name);
+            println!("==> {}: 스냅숏을 지웁니다: {snap}", node.name);
             env.vbox.delete_snapshot(&info.uuid, &snap)?;
         }
-        println!("==> {}: 스냅숏을 만든다: {snap}", node.name);
+        println!("==> {}: 스냅숏을 만듭니다: {snap}", node.name);
         env.vbox.take_snapshot(&info.uuid, &snap)?;
     }
     Ok(())
@@ -253,16 +253,16 @@ pub fn snapshot_restore<R: Runner>(
     for node in up::select(lab, &names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
             return Err(format!(
-                "{}: VM이 없다(not created). 먼저 k8slab up을 실행한다",
+                "{}: VM이 없습니다(not created). 먼저 k8slab up을 실행하세요",
                 node.name
             ));
         };
         if !env.vbox.has_snapshot(&info.uuid, &snap)? {
-            return Err(format!("{}: 스냅숏이 없다: {snap}", node.name));
+            return Err(format!("{}: 스냅숏이 없습니다: {snap}", node.name));
         }
         // 베이그런트처럼 바로 종료한다(action_halt, force_halt). 저장된 상태는 버리고 gurumeditation도 전원을 끊는다
         halt_vm(env, node, &info, true)?;
-        println!("==> {}: 스냅숏으로 되돌린다: {snap}", node.name);
+        println!("==> {}: 스냅숏으로 되돌립니다: {snap}", node.name);
         env.vbox.restore_snapshot(&info.uuid, &snap)?;
         if start {
             up::up(
@@ -290,12 +290,12 @@ pub fn snapshot_list<R: Runner>(
     let mut out = String::new();
     for node in up::select(lab, names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
-            out += &format!("==> {}: VM이 없다(not created)\n", node.name);
+            out += &format!("==> {}: VM이 없습니다(not created)\n", node.name);
             continue;
         };
         let snaps = env.vbox.snapshots(&info.uuid)?;
         if snaps.is_empty() {
-            out += &format!("==> {}: 스냅숏이 없다\n", node.name);
+            out += &format!("==> {}: 스냅숏이 없습니다\n", node.name);
             continue;
         }
         out += &format!("==> {}:\n", node.name);
@@ -350,7 +350,7 @@ mod tests {
         let (_, empty) = setup("status-empty");
         let out = status(&e, &empty, &lab, &["cp-k8s".into()]).unwrap();
         assert!(
-            out.contains("cp-k8s                    not created (virtualbox)\n\nVM이 아직 없다")
+            out.contains("cp-k8s                    not created (virtualbox)\n\nVM이 아직 없습니다")
         );
         assert!(awk_running(&out).is_empty());
     }
@@ -412,7 +412,7 @@ mod tests {
                 < pos("unregistervm uuid-cp-k8s(lab) --delete")
         );
 
-        e.confirm = Box::new(|_| panic!("-f이면 묻지 않는다"));
+        e.confirm = Box::new(|_| panic!("-f이면 묻지 않습니다"));
         destroy(&e, &dir, &lab, &[], true).unwrap();
         // 기본 VM은 남는다
         assert_eq!(

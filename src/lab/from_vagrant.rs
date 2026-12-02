@@ -39,13 +39,13 @@ fn merge(mut arm: Lab, mut x86: Lab) -> Result<(Lab, Vec<String>), String> {
         {
             (None, Some(v)) => {
                 notes.push(format!(
-                    "arm64 결과에 {what}이 없어 x86_64 결과의 값을 사용한다: {v}"
+                    "arm64 결과에 {what}이 없어 x86_64 결과의 값을 사용합니다: {v}"
                 ));
                 *a = x.clone();
             }
             (Some(v), None) => {
                 notes.push(format!(
-                    "x86_64 결과에 {what}이 없어 arm64 결과의 값을 사용한다: {v}"
+                    "x86_64 결과에 {what}이 없어 arm64 결과의 값을 사용합니다: {v}"
                 ));
                 *x = a.clone();
             }
@@ -62,7 +62,7 @@ fn merge(mut arm: Lab, mut x86: Lab) -> Result<(Lab, Vec<String>), String> {
     }
     if let Some(d) = first_diff("arm64", &arm, "x86_64", &x86) {
         return Err(format!(
-            "arm64와 x86_64의 해석 결과가 달라 1개로 정할 수 없다. {d}"
+            "arm64와 x86_64의 해석 결과가 달라 1개로 정할 수 없습니다. {d}"
         ));
     }
     arm.validate()?;
@@ -74,9 +74,9 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
     let machines = plan
         .get("machines")
         .and_then(Value::as_array)
-        .ok_or("해석 결과에 machines가 없다")?;
+        .ok_or("해석 결과에 machines가 없습니다")?;
     if machines.is_empty() {
-        return Err("정의된 VM이 없다".into());
+        return Err("정의된 VM이 없습니다".into());
     }
     let mut parts = Vec::new();
     for m in machines {
@@ -87,7 +87,7 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
     for p in &parts[1..] {
         if p.image != first.image {
             return Err(format!(
-                "VM마다 box 설정이 다르다: {}와 {}",
+                "VM마다 box 설정이 다릅니다: {}와 {}",
                 first.node.name, p.node.name
             ));
         }
@@ -103,7 +103,7 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
                 format!(" (VirtualBox 설정이 없는 VM: {})", no_vb.join(", "))
             };
             return Err(format!(
-                "VM마다 VirtualBox 그룹이 다르다: {}와 {}{why}",
+                "VM마다 VirtualBox 그룹이 다릅니다: {}와 {}{why}",
                 first.node.name, p.node.name
             ));
         }
@@ -146,8 +146,8 @@ fn machine(m: &Value) -> Result<Parts, String> {
         ],
         "VM 설정",
     )?;
-    let name = string(m.get("name"), "name")?.ok_or("name이 없다")?;
-    let box_name = string(m.get("box"), "box")?.ok_or("box가 없다")?;
+    let name = string(m.get("name"), "name")?.ok_or("name이 없습니다")?;
+    let box_name = string(m.get("box"), "box")?.ok_or("box가 없습니다")?;
     let box_url = string(m.get("box_url"), "box_url")?;
     let box_version = string(m.get("box_version"), "box_version")?;
     let hostname = string(m.get("hostname"), "hostname")?;
@@ -158,7 +158,7 @@ fn machine(m: &Value) -> Result<Parts, String> {
         only_keys(f, &["src", "dst", "disabled"], "synced_folder")?;
         if f.get("disabled") != Some(&Value::Bool(true)) {
             return Err(
-                "공유 폴더(synced_folder)는 지원하지 않는다. disabled: true만 다룬다".into(),
+                "공유 폴더(synced_folder)는 지원하지 않습니다. disabled: true만 다룹니다".into(),
             );
         }
     }
@@ -195,12 +195,12 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
         match n.get("type").and_then(Value::as_str) {
             Some("private_network") => {
                 only_keys(n, &["type", "ip"], "private_network")?;
-                let s = string(n.get("ip"), "ip")?.ok_or("private_network에 ip가 없다")?;
+                let s = string(n.get("ip"), "ip")?.ok_or("private_network에 ip가 없습니다")?;
                 let v = s
                     .parse::<Ipv4Addr>()
-                    .map_err(|_| format!("ip가 IPv4 주소가 아니다: {s:?}"))?;
+                    .map_err(|_| format!("ip가 IPv4 주소가 아닙니다: {s:?}"))?;
                 if ip.replace(v).is_some() {
-                    return Err("private_network는 1개만 지원한다".into());
+                    return Err("private_network는 1개만 지원합니다".into());
                 }
             }
             Some("forwarded_port") => {
@@ -210,11 +210,11 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
                     "forwarded_port",
                 )?;
                 if n.get("guest").and_then(Value::as_i64) != Some(22) {
-                    return Err("게스트 22번(SSH) 외의 포트 포워딩은 지원하지 않는다".into());
+                    return Err("게스트 22번(SSH) 외의 포트 포워딩은 지원하지 않습니다".into());
                 }
                 if let Some(id) = n.get("id") {
                     if id.as_str() != Some("ssh") {
-                        return Err(format!("SSH 포워딩의 id는 \"ssh\"여야 한다: {id}"));
+                        return Err(format!("SSH 포워딩의 id는 \"ssh\"여야 합니다: {id}"));
                     }
                 }
                 let host = n
@@ -222,9 +222,9 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
                     .and_then(Value::as_i64)
                     .and_then(|h| u16::try_from(h).ok())
                     .filter(|h| *h > 0)
-                    .ok_or("forwarded_port의 host가 포트 번호가 아니다")?;
+                    .ok_or("forwarded_port의 host가 포트 번호가 아닙니다")?;
                 if port.replace(host).is_some() {
-                    return Err("SSH 포트 포워딩이 2개 이상이다".into());
+                    return Err("SSH 포트 포워딩이 2개 이상입니다".into());
                 }
             }
             other => return Err(format!("지원하지 않는 network: {other:?}")),
@@ -259,7 +259,7 @@ fn providers(p: Option<&Value>) -> Result<ProviderValues, String> {
                 "vmware_desktop 설정",
             )?;
             if !list(vm.get("customize"), "customize")?.is_empty() {
-                return Err("vmware_desktop의 customize는 옮길 수 없다".into());
+                return Err("vmware_desktop의 customize는 옮길 수 없습니다".into());
             }
             Some((
                 count(vm.get("cpus"), "cpus")?,
@@ -286,7 +286,7 @@ fn providers(p: Option<&Value>) -> Result<ProviderValues, String> {
             match c.as_slice() {
                 [Some("modifyvm"), Some(":id"), Some("--groups"), Some(g)] => {
                     if group.replace(g.to_string()).is_some() {
-                        return Err("--groups가 2번 이상 나온다".into());
+                        return Err("--groups가 2번 이상 나옵니다".into());
                     }
                 }
                 _ => return Err(format!("지원하지 않는 customize: {c:?}")),
@@ -319,12 +319,12 @@ fn provision(p: &Value) -> Result<Provision, String> {
                 (Some(path), None) => {
                     let args = list(p.get("args"), "args")?
                         .iter()
-                        .map(|a| a.as_str().map(String::from).ok_or("args가 문자열이 아니다"))
+                        .map(|a| a.as_str().map(String::from).ok_or("args가 문자열이 아닙니다"))
                         .collect::<Result<Vec<_>, _>>()?;
                     let mut env = BTreeMap::new();
                     if let Some(e) = p.get("env") {
                         for (k, v) in obj(e, "env")? {
-                            let v = v.as_str().ok_or("env 값이 문자열이 아니다")?;
+                            let v = v.as_str().ok_or("env 값이 문자열이 아닙니다")?;
                             env.insert(k.clone(), v.to_string());
                         }
                     }
@@ -332,20 +332,20 @@ fn provision(p: &Value) -> Result<Provision, String> {
                 }
                 (None, Some(command)) => {
                     if p.contains_key("args") || p.contains_key("env") {
-                        return Err("inline에 args나 env를 지정하는 경우는 지원하지 않는다".into());
+                        return Err("inline에 args나 env를 지정하는 경우는 지원하지 않습니다".into());
                     }
                     Ok(Provision::Inline { command })
                 }
-                _ => Err("shell provision에는 path와 inline 중 1개만 있어야 한다".into()),
+                _ => Err("shell provision에는 path와 inline 중 1개만 있어야 합니다".into()),
             }
         }
         Some("file") => {
             only_keys(p, &["type", "source", "destination"], "file provision")?;
             Ok(Provision::Copy {
                 source: string(p.get("source"), "source")?
-                    .ok_or("file provision에 source가 없다")?,
+                    .ok_or("file provision에 source가 없습니다")?,
                 to: string(p.get("destination"), "destination")?
-                    .ok_or("file provision에 destination이 없다")?,
+                    .ok_or("file provision에 destination이 없습니다")?,
             })
         }
         other => Err(format!("지원하지 않는 provision: {other:?}")),
@@ -354,7 +354,7 @@ fn provision(p: &Value) -> Result<Provision, String> {
 
 fn obj<'a>(v: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
     v.as_object()
-        .ok_or_else(|| format!("{what}의 모양이 다르다"))
+        .ok_or_else(|| format!("{what}의 모양이 다릅니다"))
 }
 
 fn list<'a>(v: Option<&'a Value>, what: &str) -> Result<&'a [Value], String> {
@@ -363,7 +363,7 @@ fn list<'a>(v: Option<&'a Value>, what: &str) -> Result<&'a [Value], String> {
         Some(v) => v
             .as_array()
             .map(Vec::as_slice)
-            .ok_or_else(|| format!("{what}가 목록이 아니다")),
+            .ok_or_else(|| format!("{what}가 목록이 아닙니다")),
     }
 }
 
@@ -371,7 +371,7 @@ fn string(v: Option<&Value>, what: &str) -> Result<Option<String>, String> {
     match v {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(other) => Err(format!("{what}가 문자열이 아니다: {other}")),
+        Some(other) => Err(format!("{what}가 문자열이 아닙니다: {other}")),
     }
 }
 
@@ -382,7 +382,7 @@ fn count(v: Option<&Value>, what: &str) -> Result<Option<u32>, String> {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .map(Some)
-            .ok_or_else(|| format!("{what}가 0 이상의 정수가 아니다: {v}")),
+            .ok_or_else(|| format!("{what}가 0 이상의 정수가 아닙니다: {v}")),
     }
 }
 
@@ -391,12 +391,12 @@ fn only_keys(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(),
     for k in m.keys() {
         if k == "unsupported" {
             return Err(format!(
-                "{what}에 k8slab이 다루지 않는 설정이 있다: {}",
+                "{what}에 k8slab이 다루지 않는 설정이 있습니다: {}",
                 m[k]
             ));
         }
         if !allowed.contains(&k.as_str()) {
-            return Err(format!("{what}의 {k}는 지원하지 않는다"));
+            return Err(format!("{what}의 {k}는 지원하지 않습니다"));
         }
     }
     Ok(())

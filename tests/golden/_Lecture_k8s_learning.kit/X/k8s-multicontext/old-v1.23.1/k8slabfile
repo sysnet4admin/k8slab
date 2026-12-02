@@ -1,10 +1,10 @@
-# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
-# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽습니다.
+# Vagrantfile에서 만들었습니다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀝니다.
 
 [vars]
 ## configuration variables ###
 ########### name   m_ip w_ip #
-# cl_val: [vars]에 두지 않고 노드에 값을 직접 적었다
+# cl_val: [vars]에 두지 않고 노드에 값을 직접 적었습니다
 # each of components to install
 k8s_V = "1.23.1-00"  # Kubernetes
 docker_V = "5:20.10.12~3-0~ubuntu-focal"  # Docker

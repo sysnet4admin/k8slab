@@ -20,7 +20,7 @@ fail() {
   exit 1
 }
 
-[ "$(uname -s)" = Darwin ] || fail "이 스크립트는 macOS용입니다. Windows에서는 PowerShell에서 install.ps1을 사용합니다."
+[ "$(uname -s)" = Darwin ] || fail "이 스크립트는 macOS용입니다. Windows에서는 PowerShell에서 install.ps1을 사용하세요."
 
 # Rosetta로 실행된 터미널이어도 실제 CPU에 맞는 파일을 받는다
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
@@ -49,7 +49,7 @@ curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "다음 주
 expected=$(awk -v f="$file" '{ n = $2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if (n == f) print $1 }' "$tmp/SHA256SUMS")
 actual=$(shasum -a 256 "$tmp/$file" | awk '{ print $1 }')
 [ -n "$expected" ] || fail "SHA256SUMS에 $file 항목이 없습니다."
-[ "$expected" = "$actual" ] || fail "받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 봅니다."
+[ "$expected" = "$actual" ] || fail "받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 보세요."
 
 tar -xzf "$tmp/$file" -C "$tmp" k8slab
 mkdir -p "$INSTALL_DIR"
@@ -71,7 +71,7 @@ case "${SHELL:-}" in
 esac
 line="export PATH=\"$INSTALL_DIR:\$PATH\"  # k8slab"
 if [ -z "$rc" ]; then
-  echo "셸 설정 파일에 아래 줄을 더해 PATH를 설정합니다."
+  echo "셸 설정 파일에 아래 줄을 더해 PATH를 설정하세요."
   echo "  $line"
   exit 0
 fi

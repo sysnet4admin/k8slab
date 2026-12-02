@@ -25,7 +25,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("SSH 런타임을 만들지 못했다: {e}"))
+        .map_err(|e| format!("SSH 런타임을 만들지 못했습니다: {e}"))
 }
 
 /// 로그인 1번의 결과
@@ -88,7 +88,7 @@ impl Session {
                 .map_err(|e| format!("SSH(127.0.0.1:{port}) 로그인 실패: {e}"))?;
             if !auth.success() {
                 return Err(format!(
-                    "127.0.0.1:{port}에서 vagrant 비밀번호 로그인이 거부됐다"
+                    "127.0.0.1:{port}에서 vagrant 비밀번호 로그인이 거부됐습니다"
                 ));
             }
             Ok::<_, String>(h)
@@ -157,15 +157,15 @@ impl Remote for Session {
                             .reset(tokio::time::Instant::now() + AFTER_EXIT);
                     }
                     Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
-                        return Err(format!("명령이 신호({signal_name:?})로 끝났다: {command}"))
+                        return Err(format!("명령이 신호({signal_name:?})로 끝났습니다: {command}"))
                     }
                     Some(ChannelMsg::Failure) => {
-                        return Err(format!("게스트가 명령 실행을 거부했다: {command}"))
+                        return Err(format!("게스트가 명령 실행을 거부했습니다: {command}"))
                     }
                     Some(_) => {}
                 }
             }
-            code.ok_or_else(|| format!("종료 코드를 받지 못했다(연결이 끊겼을 수 있다): {command}"))
+            code.ok_or_else(|| format!("종료 코드를 받지 못했습니다(연결이 끊겼을 수 있습니다): {command}"))
         })
     }
 }
@@ -189,7 +189,7 @@ pub fn wait_login(port: u16, limit: Duration, alive: &dyn Fn() -> bool) -> Resul
     loop {
         if !alive() {
             return Err(format!(
-                "SSH(127.0.0.1:{port})를 기다리는 동안 VM이 꺼졌다. VirtualBox에서 VM 상태를 확인한다"
+                "SSH(127.0.0.1:{port})를 기다리는 동안 VM이 꺼졌습니다. VirtualBox에서 VM 상태를 확인하세요"
             ));
         }
         let last = match rt.block_on(try_login(port)) {
@@ -198,10 +198,10 @@ pub fn wait_login(port: u16, limit: Duration, alive: &dyn Fn() -> bool) -> Resul
                 rejected += 1;
                 if rejected >= 3 {
                     return Err(format!(
-                        "127.0.0.1:{port}에서 vagrant 비밀번호 로그인이 3번 거부됐다. 이 포트를 다른 VM이나 프로그램이 사용하고 있을 수 있다"
+                        "127.0.0.1:{port}에서 vagrant 비밀번호 로그인이 3번 거부됐습니다. 이 포트를 다른 VM이나 프로그램이 사용하고 있을 수 있습니다"
                     ));
                 }
-                "비밀번호가 거부됐다".to_string()
+                "비밀번호가 거부됐습니다".to_string()
             }
             Login::NotYet(e) => {
                 rejected = 0;
@@ -210,7 +210,7 @@ pub fn wait_login(port: u16, limit: Duration, alive: &dyn Fn() -> bool) -> Resul
         };
         if start.elapsed() >= limit {
             return Err(format!(
-                "{}초가 지나도 SSH(127.0.0.1:{port})로 로그인되지 않는다: {last}",
+                "{}초가 지나도 SSH(127.0.0.1:{port})로 로그인되지 않습니다: {last}",
                 limit.as_secs()
             ));
         }

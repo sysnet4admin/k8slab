@@ -91,7 +91,7 @@ fn run(r: &mut dyn Remote, sudo: bool, command: &str) -> Result<String, String> 
     let output = String::from_utf8_lossy(&output).into_owned();
     if code != 0 {
         return Err(format!(
-            "게스트 명령이 종료 코드 {code}로 실패했다:\n{command}\n{}",
+            "게스트 명령이 종료 코드 {code}로 실패했습니다:\n{command}\n{}",
             output.trim_end()
         ));
     }
@@ -142,7 +142,7 @@ pub fn upload(r: &mut dyn Remote, content: &[u8], dest: &str, mode: u32) -> Resu
     })?;
     if code != 0 {
         return Err(format!(
-            "{dest}에 파일을 올리지 못했다: {}",
+            "{dest}에 파일을 올리지 못했습니다: {}",
             String::from_utf8_lossy(&err).trim_end()
         ));
     }
@@ -178,7 +178,7 @@ fn expand_guest_path(r: &mut dyn Remote, path: &str) -> Result<String, String> {
     let out = String::from_utf8_lossy(&out);
     match out.split('\n').rfind(|l| !l.is_empty()) {
         Some(l) => Ok(l.to_string()),
-        None => Err(format!("게스트 경로를 펼치지 못했다: {path}")),
+        None => Err(format!("게스트 경로를 펼치지 못했습니다: {path}")),
     }
 }
 

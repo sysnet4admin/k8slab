@@ -74,7 +74,7 @@ impl Lab {
     /// 실행할 수 있는 모델인지 확인한다. k8slabfile을 읽을 때와 Vagrantfile을 바꿀 때 모두 부른다.
     pub fn validate(&self) -> Result<(), String> {
         if self.nodes.is_empty() {
-            return Err("노드가 없다".into());
+            return Err("노드가 없습니다".into());
         }
         let lab_strings = [
             ("box", Some(&self.box_name)),
@@ -83,18 +83,18 @@ impl Lab {
         ];
         for (k, v) in lab_strings {
             if v.is_some_and(|v| v.is_empty()) {
-                return Err(format!("[lab]의 {k}: 비어 있다"));
+                return Err(format!("[lab]의 {k}: 비어 있습니다"));
             }
         }
         if self.box_name != BOX {
             return Err(format!(
-                "지원하지 않는 box: {}. {BOX}만 지원한다",
+                "지원하지 않는 box: {}. {BOX}만 지원합니다",
                 self.box_name
             ));
         }
         if let Some(g) = &self.group {
             if !g.starts_with('/') {
-                return Err(format!("group은 /로 시작해야 한다: {g:?}"));
+                return Err(format!("group은 /로 시작해야 합니다: {g:?}"));
             }
         }
         let mut names = HashSet::new();
@@ -103,36 +103,36 @@ impl Lab {
         let mut ports = HashSet::new();
         for n in &self.nodes {
             if n.name.is_empty() {
-                return Err("이름이 빈 노드가 있다".into());
+                return Err("이름이 빈 노드가 있습니다".into());
             }
             if !names.insert(&n.name) {
-                return Err(format!("노드 이름이 겹친다: {}", n.name));
+                return Err(format!("노드 이름이 겹칩니다: {}", n.name));
             }
             if let Some(v) = &n.vm_name {
                 if !vm_names.insert(v) {
-                    return Err(format!("vm_name이 겹친다: {v}"));
+                    return Err(format!("vm_name이 겹칩니다: {v}"));
                 }
             }
             if let Some(ip) = n.ip {
                 if !ips.insert(ip) {
-                    return Err(format!("ip가 겹친다: {ip}"));
+                    return Err(format!("ip가 겹칩니다: {ip}"));
                 }
             }
             if let Some(p) = n.ssh_port {
                 if p == 0 {
-                    return Err(format!("{}: ssh_port는 0일 수 없다", n.name));
+                    return Err(format!("{}: ssh_port는 0일 수 없습니다", n.name));
                 }
                 if !ports.insert(p) {
-                    return Err(format!("ssh_port가 겹친다: {p}"));
+                    return Err(format!("ssh_port가 겹칩니다: {p}"));
                 }
             }
             if n.cpus == Some(0) || n.memory == Some(0) {
-                return Err(format!("{}: cpus와 memory는 0일 수 없다", n.name));
+                return Err(format!("{}: cpus와 memory는 0일 수 없습니다", n.name));
             }
             if n.vm_name.as_ref().is_some_and(|v| v.is_empty())
                 || n.hostname.as_ref().is_some_and(|v| v.is_empty())
             {
-                return Err(format!("{}: vm_name과 hostname은 비울 수 없다", n.name));
+                return Err(format!("{}: vm_name과 hostname은 비울 수 없습니다", n.name));
             }
             for (i, p) in n.provision.iter().enumerate() {
                 let empty = match p {
@@ -144,7 +144,7 @@ impl Lab {
                 };
                 if empty {
                     return Err(format!(
-                        "{}의 provision {}번째: 경로, 명령, env 이름은 비울 수 없다",
+                        "{}의 provision {}번째: 경로, 명령, env 이름은 비울 수 없습니다",
                         n.name,
                         i + 1
                     ));
@@ -219,7 +219,7 @@ pub fn first_diff(a_name: &str, a: &Lab, b_name: &str, b: &Lab) -> Option<String
             }
         }
     }
-    (a != b).then(|| format!("{a_name}의 모델과 {b_name}의 모델이 다르다(차이 위치를 찾지 못했다)"))
+    (a != b).then(|| format!("{a_name}의 모델과 {b_name}의 모델이 다릅니다(차이 위치를 찾지 못했습니다)"))
 }
 
 fn show<T: ToString>(v: &Option<T>) -> String {

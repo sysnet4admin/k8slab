@@ -45,7 +45,8 @@ echo "k8slab($target, $VERSION)을 받습니다."
 curl -fsSL --retry 3 -o "$tmp/$file" "$base/$file" || fail "다음 주소에서 받지 못했습니다: $base/$file"
 curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "다음 주소에서 받지 못했습니다: $base/SHA256SUMS"
 
-expected=$(awk -v f="$file" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+# 이름 앞의 *(바이너리 표시)와 ./는 sha256sum이 붙일 수 있는 표기라 떼고 비교한다
+expected=$(awk -v f="$file" '{ n = $2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if (n == f) print $1 }' "$tmp/SHA256SUMS")
 actual=$(shasum -a 256 "$tmp/$file" | awk '{ print $1 }')
 [ -n "$expected" ] || fail "SHA256SUMS에 $file 항목이 없습니다."
 [ "$expected" = "$actual" ] || fail "받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 봅니다."

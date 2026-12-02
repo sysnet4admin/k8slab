@@ -47,9 +47,10 @@
       throw "k8slab 설치 실패: 다음 주소에서 받지 못했습니다: $base ($($_.Exception.Message))"
     }
 
+    # 이름 앞의 *(바이너리 표시)와 ./는 sha256sum이 붙일 수 있는 표기라 떼고 비교한다
     $expected = Get-Content $sums | ForEach-Object {
       $f = $_ -split '\s+'
-      if ($f[1] -eq $file) { $f[0] }
+      if ($f.Count -ge 2 -and ($f[1] -replace '^\*', '' -replace '^\./', '') -eq $file) { $f[0] }
     } | Select-Object -First 1
     $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
     if (-not $expected) { throw "k8slab 설치 실패: SHA256SUMS에 $file 항목이 없습니다." }

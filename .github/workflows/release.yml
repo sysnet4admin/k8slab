@@ -13,38 +13,43 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
+          # macOS 2개는 러너 1대에서 만든다. macOS arm64 러너가 모자라 작업이 러너를 받지 못하고 15분 뒤 취소된 일이
+          # 2번 있었다(2026-12-02). 러너를 덜 쓰면 그럴 일이 줄고, 생겨도 실패한 작업만 다시 실행하면 된다
+          - name: macos
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
-          - target: x86_64-pc-windows-msvc
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: windows
             os: windows-latest
+            targets: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      - name: Build and package
         shell: bash
         run: |
           # 설치 스크립트(install.sh, install.ps1)가 releases/latest/download/<이름>으로 받을 수 있게 이름에 버전을 넣지 않는다
-          name="k8slab-${{ matrix.target }}"
           mkdir -p dist
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/k8slab.exe" .
-            7z a "dist/$name.zip" k8slab.exe LICENSE README.md >/dev/null
-          else
-            cp "target/${{ matrix.target }}/release/k8slab" .
-            tar -czf "dist/$name.tar.gz" k8slab LICENSE README.md
-          fi
+          for t in ${{ matrix.targets }}; do
+            rustup target add "$t"
+            cargo build --release --locked --target "$t"
+            name="k8slab-$t"
+            if [[ "$t" == *windows* ]]; then
+              cp "target/$t/release/k8slab.exe" .
+              7z a "dist/$name.zip" k8slab.exe LICENSE README.md >/dev/null
+            else
+              cp "target/$t/release/k8slab" .
+              tar -czf "dist/$name.tar.gz" k8slab LICENSE README.md
+            fi
+          done
+          ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: ${{ matrix.name }}
           path: dist/*
 
   release:

@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # 태그(릴리스)에서는 돌지 않는다. 태그가 가리키는 커밋은 main에서 이미 시험했고, 태그와 함께 돌면 Release와 macOS 러너를 다툰다
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 

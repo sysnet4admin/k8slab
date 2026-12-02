@@ -1,0 +1,37 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert).
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/k8s-SM(github_SysNet4Admin)"
+
+[[node]]
+name = "cp-k8s"
+vm_name = "cp-k8s(github_SysNet4Admin)"
+hostname = "cp-k8s"
+cpus = 2
+memory = 4096
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "update_n_install_pkg.sh" },
+  { copy = "ping_2_nds.sh", to = "ping_2_nds.sh" },
+  { script = "config.sh" },
+]
+
+#=============#
+# Added Nodes #
+#=============#
+[[node]]
+count = 3
+name = "w{i}-k8s"
+vm_name = "w{i}-k8s(github_SysNet4Admin)"
+hostname = "w{i}-k8s"
+cpus = 1
+memory = 2048
+ip = "192.168.1.10{i}"
+ssh_port = "6010{i}"
+provision = [
+  { script = "update_n_install_pkg.sh" },
+]

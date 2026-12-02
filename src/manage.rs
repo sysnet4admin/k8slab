@@ -1,0 +1,586 @@
+//! `status`, `halt`, `destroy`, `snapshot`. 설계와 근거는 `docs/commands.md`에 있다.
+
+use crate::guest;
+use crate::lab::{Lab, Node};
+use crate::state::State;
+use crate::up::{self, Env, Options};
+use crate::vbox::{Runner, VmInfo, VmState};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// 베이그런트 `status`와 같은 형식(`plugins/commands/status/command.rb`). 하네스가 `awk '/running/{print $1}'`로 읽는다
+pub fn status<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    names: &[String],
+) -> Result<String, String> {
+    let nodes = up::select(lab, names)?;
+    let state = State::load(dir)?;
+    let width = nodes
+        .iter()
+        .map(|n| n.name.len())
+        .max()
+        .unwrap_or(0)
+        .max(25);
+    let mut lines = Vec::new();
+    let mut last = String::new();
+    for node in &nodes {
+        let s = match up::existing_vm(env, &state, node)? {
+            Some(i) => i.state.as_str().to_string(),
+            None => "not created".to_string(),
+        };
+        lines.push(format!("{:width$} {s} (virtualbox)", node.name));
+        last = s;
+    }
+    let message = if nodes.len() == 1 {
+        describe(&last)
+    } else {
+        "이 폴더의 VM 상태다. VM 1대의 자세한 상태는 `k8slab status <이름>`으로 본다.".to_string()
+    };
+    Ok(format!(
+        "Current machine states:\n\n{}\n\n{message}\n",
+        lines.join("\n")
+    ))
+}
+
+/// VM 1대일 때 붙이는 설명
+fn describe(state: &str) -> String {
+    match state {
+        "not created" => "VM이 아직 없다. `k8slab up`으로 만든다.",
+        "running" => "VM이 실행 중이다. `k8slab halt`로 종료한다.",
+        "poweroff" => "VM이 꺼져 있다. `k8slab up`으로 다시 시작한다.",
+        "saved" => "VM이 저장된 상태다. `k8slab up`으로 이어서 실행한다.",
+        "paused" => "VM이 일시 정지 상태다. `k8slab up`으로 정지를 푼다.",
+        "aborted" => "VM이 비정상으로 종료됐다. `k8slab up`으로 다시 시작한다.",
+        _ => "VirtualBox에서 VM 상태를 확인한다.",
+    }
+    .to_string()
+}
+
+/// 종료할 VM. `halt`, `destroy`는 적힌 순서의 반대로 한다(워커를 먼저, 컨트롤 플레인을 마지막에)
+fn targets<'a, R: Runner>(
+    env: &Env<R>,
+    state: &State,
+    lab: &'a Lab,
+    names: &[String],
+) -> Result<Vec<(&'a Node, Option<VmInfo>)>, String> {
+    let mut out = Vec::new();
+    for node in up::select(lab, names)?.into_iter().rev() {
+        out.push((node, up::existing_vm(env, state, node)?));
+    }
+    Ok(out)
+}
+
+/// VM 1대를 종료한다(`action_halt`). 저장된 상태는 버리고 일시 정지는 푼다. 실행 중이면 SSH로 `systemctl poweroff`를 보내고
+/// `graceful_halt`만큼 기다린 뒤에도 켜져 있으면 전원을 끊는다. `force`이거나 SSH로 접속하지 못하면 바로 끊는다(베이그런트
+/// GracefulHalt는 게스트가 준비되지 않으면 기다리지 않는다). 전원을 끊는 것은 실행 중과 gurumeditation일 때뿐이다
+/// (ForcedHalt). 그 밖의 상태(꺼짐, aborted, aborted-saved 등)는 그대로 둔다
+fn halt_vm<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo, force: bool) -> Result<(), String> {
+    match info.state.as_str() {
+        "saved" => {
+            println!("==> {}: 저장된 상태를 버린다", node.name);
+            return env.vbox.discard_state(&info.uuid);
+        }
+        "paused" => env.vbox.resume(&info.uuid)?,
+        "running" => {}
+        "gurumeditation" => {
+            println!("==> {}: 전원을 끊는다(gurumeditation)", node.name);
+            return env.vbox.poweroff(&info.uuid);
+        }
+        _ => return Ok(()),
+    }
+    if !force && graceful(env, node, info)? {
+        return Ok(());
+    }
+    println!("==> {}: 전원을 끊는다", node.name);
+    env.vbox.poweroff(&info.uuid)
+}
+
+/// 정상 종료를 보내고 꺼지기를 기다린다. 꺼졌으면 true
+fn graceful<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo) -> Result<bool, String> {
+    println!("==> {}: 정상 종료를 시도한다", node.name);
+    let Some(port) = up::ssh_port_of(info) else {
+        return Ok(false);
+    };
+    let Ok(mut r) = (env.connect)(port) else {
+        println!("==> {}: SSH로 접속하지 못해 기다리지 않는다", node.name);
+        return Ok(false);
+    };
+    // 종료하며 연결이 끊겨 실패할 수 있다(베이그런트도 무시한다)
+    let _ = guest::execute(&mut *r, true, "systemctl poweroff", &mut |_, _| {});
+    let start = Instant::now();
+    loop {
+        if matches!(env.vbox.info(&info.uuid)?, Some(i) if i.state == VmState::PowerOff) {
+            return Ok(true);
+        }
+        if start.elapsed() >= env.graceful_halt {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// VirtualBox가 VM 파일에 접근하지 못하는 VM은 건드리지 않고 알린다
+fn inaccessible(node: &Node, info: &VmInfo) -> bool {
+    if info.state.as_str() != "inaccessible" {
+        return false;
+    }
+    eprintln!(
+        "{}: VirtualBox가 VM 파일에 접근하지 못한다(inaccessible). VirtualBox에서 VM을 확인한다. 이 VM은 건너뛴다",
+        node.name
+    );
+    true
+}
+
+pub fn halt<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    names: &[String],
+    force: bool,
+) -> Result<(), String> {
+    let state = State::load(dir)?;
+    for (node, info) in targets(env, &state, lab, names)? {
+        match info {
+            Some(i) if inaccessible(node, &i) => {}
+            Some(i) => halt_vm(env, node, &i, force)?,
+            None => println!("==> {}: VM이 없다(not created)", node.name),
+        }
+    }
+    Ok(())
+}
+
+/// `destroy`에서 묻고 지우지 않은 VM 수와 물은 VM 수. 베이그런트는 모두 거절하면 1, 일부만 거절하면 2로 끝난다
+/// (`plugins/commands/destroy/command.rb`)
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Declined {
+    pub declined: usize,
+    pub asked: usize,
+}
+
+/// VM을 지운다(`action_destroy`). `force`가 아니면 VM마다 묻는다. 실행 중이면 바로 전원을 끊는다(베이그런트 기본값)
+pub fn destroy<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    names: &[String],
+    force: bool,
+) -> Result<Declined, String> {
+    let mut answer = Declined::default();
+    let mut state = State::load(dir)?;
+    for (node, info) in targets(env, &state, lab, names)? {
+        let Some(info) = info else {
+            println!("==> {}: VM이 없다(not created)", node.name);
+            if state.nodes.remove(&node.name).is_some() {
+                state.save(dir)?;
+            }
+            continue;
+        };
+        if inaccessible(node, &info) {
+            continue;
+        }
+        if !force {
+            answer.asked += 1;
+            if !(env.confirm)(&format!("{}: VM을 지울까요? [y/N] ", node.name))? {
+                answer.declined += 1;
+                println!("==> {}: 지우지 않는다", node.name);
+                continue;
+            }
+        }
+        halt_vm(env, node, &info, true)?;
+        println!("==> {}: VM과 디스크를 지운다", node.name);
+        env.vbox.delete(&info.uuid)?;
+        state.nodes.remove(&node.name);
+        state.save(dir)?;
+    }
+    Ok(answer)
+}
+
+/// `snapshot save [VM] <이름>`, `restore [VM] <이름>`의 인자를 나눈다
+fn split_args(args: &[String]) -> Result<(Vec<String>, String), String> {
+    match args {
+        [name] => Ok((Vec::new(), name.clone())),
+        [vm, name] => Ok((vec![vm.clone()], name.clone())),
+        _ => Err("사용법: k8slab snapshot <save|restore> [VM] <스냅숏 이름>".into()),
+    }
+}
+
+/// `snapshot save`(`plugins/commands/snapshot/command/save.rb`). 같은 이름이 있으면 `force`일 때 지우고 다시 만들고
+/// 아니면 멈춘다
+pub fn snapshot_save<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    args: &[String],
+    force: bool,
+) -> Result<(), String> {
+    let (names, snap) = split_args(args)?;
+    let state = State::load(dir)?;
+    for node in up::select(lab, &names)? {
+        let Some(info) = up::existing_vm(env, &state, node)? else {
+            println!("==> {}: VM이 없어 건너뛴다(not created)", node.name);
+            continue;
+        };
+        if env.vbox.has_snapshot(&info.uuid, &snap)? {
+            if !force {
+                return Err(format!(
+                    "{}: 같은 이름의 스냅숏이 이미 있다: {snap}. 바꾸려면 --force를 붙인다",
+                    node.name
+                ));
+            }
+            println!("==> {}: 스냅숏을 지운다: {snap}", node.name);
+            env.vbox.delete_snapshot(&info.uuid, &snap)?;
+        }
+        println!("==> {}: 스냅숏을 만든다: {snap}", node.name);
+        env.vbox.take_snapshot(&info.uuid, &snap)?;
+    }
+    Ok(())
+}
+
+/// `snapshot restore`(`action_snapshot_restore`). 전원을 끊고 복원한 뒤 `start`이면 `up`과 같이 시작한다. 실행 중에 만든
+/// 스냅숏은 저장됨 상태로 돌아오므로 다시 시작만 한다
+pub fn snapshot_restore<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    args: &[String],
+    no_provision: bool,
+    start: bool,
+) -> Result<(), String> {
+    let (names, snap) = split_args(args)?;
+    let state = State::load(dir)?;
+    for node in up::select(lab, &names)? {
+        let Some(info) = up::existing_vm(env, &state, node)? else {
+            return Err(format!(
+                "{}: VM이 없다(not created). 먼저 k8slab up을 실행한다",
+                node.name
+            ));
+        };
+        if !env.vbox.has_snapshot(&info.uuid, &snap)? {
+            return Err(format!("{}: 스냅숏이 없다: {snap}", node.name));
+        }
+        // 베이그런트처럼 바로 종료한다(action_halt, force_halt). 저장된 상태는 버리고 gurumeditation도 전원을 끊는다
+        halt_vm(env, node, &info, true)?;
+        println!("==> {}: 스냅숏으로 되돌린다: {snap}", node.name);
+        env.vbox.restore_snapshot(&info.uuid, &snap)?;
+        if start {
+            up::up(
+                env,
+                dir,
+                lab,
+                &Options {
+                    names: vec![node.name.clone()],
+                    no_provision,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// `snapshot list`(`plugins/commands/snapshot/command/list.rb`)
+pub fn snapshot_list<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    lab: &Lab,
+    names: &[String],
+) -> Result<String, String> {
+    let state = State::load(dir)?;
+    let mut out = String::new();
+    for node in up::select(lab, names)? {
+        let Some(info) = up::existing_vm(env, &state, node)? else {
+            out += &format!("==> {}: VM이 없다(not created)\n", node.name);
+            continue;
+        };
+        let snaps = env.vbox.snapshots(&info.uuid)?;
+        if snaps.is_empty() {
+            out += &format!("==> {}: 스냅숏이 없다\n", node.name);
+            continue;
+        }
+        out += &format!("==> {}:\n", node.name);
+        for s in snaps {
+            out += &s;
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab;
+    use crate::testutil::*;
+
+    /// LAB(cp-k8s, w1-k8s, w2-k8s)을 올린 상태
+    fn running(name: &str) -> (Fake, PathBuf, PathBuf, Lab) {
+        let (roots, dir) = setup(name);
+        let fake = Fake::default();
+        let lab = lab::parse(LAB).unwrap();
+        {
+            let (e, _) = env(&fake, roots.clone(), &[], true);
+            up::up(&e, &dir, &lab, &Options::default()).unwrap();
+        }
+        (fake, roots, dir, lab)
+    }
+
+    use std::path::PathBuf;
+
+    /// 하네스의 `awk '/running/{print $1}'`
+    fn awk_running(out: &str) -> Vec<String> {
+        out.lines()
+            .filter(|l| l.contains("running"))
+            .map(|l| l.split_whitespace().next().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn status_reads_like_vagrant() {
+        let (fake, roots, dir, lab) = running("status");
+        fake.set_state("w1-k8s(lab)", "poweroff");
+        let (e, _) = env(&fake, roots, &[], true);
+        let out = status(&e, &dir, &lab, &[]).unwrap();
+        assert!(out.starts_with(
+            "Current machine states:\n\ncp-k8s                    running (virtualbox)\n"
+        ));
+        assert!(out.contains("w1-k8s                    poweroff (virtualbox)\n"));
+        assert_eq!(awk_running(&out), ["cp-k8s", "w2-k8s"]);
+
+        let (_, empty) = setup("status-empty");
+        let out = status(&e, &empty, &lab, &["cp-k8s".into()]).unwrap();
+        assert!(
+            out.contains("cp-k8s                    not created (virtualbox)\n\nVM이 아직 없다")
+        );
+        assert!(awk_running(&out).is_empty());
+    }
+
+    #[test]
+    fn halt_goes_in_reverse_and_tries_a_clean_shutdown_first() {
+        let (fake, roots, dir, lab) = running("halt");
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots.clone(), &[], true, &log);
+        fake.set_state("w2-k8s(lab)", "saved");
+        fake.log.borrow_mut().clear();
+        halt(&e, &dir, &lab, &[], false).unwrap();
+        let l = fake.log.borrow().clone();
+        let pos = |s: &str| {
+            l.iter()
+                .position(|x| x == s)
+                .unwrap_or_else(|| panic!("{s}: {l:?}"))
+        };
+        // 워커부터. 저장된 VM은 상태를 버리고 실행 중인 VM은 정상 종료를 보낸 뒤(시험에서는 기다리지 않는다) 전원을 끊는다
+        assert!(pos("discardstate uuid-w2-k8s(lab)") < pos("controlvm uuid-w1-k8s(lab) poweroff"));
+        assert!(
+            pos("controlvm uuid-w1-k8s(lab) poweroff") < pos("controlvm uuid-cp-k8s(lab) poweroff")
+        );
+        assert_eq!(log.count("systemctl poweroff"), 2);
+
+        // 꺼진 VM은 그대로 두고 -f는 정상 종료를 시도하지 않는다
+        fake.set_state("cp-k8s(lab)", "running");
+        fake.log.borrow_mut().clear();
+        log.clear();
+        halt(&e, &dir, &lab, &[], true).unwrap();
+        assert_eq!(
+            fake.log
+                .borrow()
+                .iter()
+                .filter(|x| x.contains("poweroff"))
+                .count(),
+            1
+        );
+        assert_eq!(log.count("systemctl poweroff"), 0);
+    }
+
+    #[test]
+    fn destroy_asks_unless_forced_and_forgets_the_vm() {
+        let (fake, roots, dir, lab) = running("destroy");
+        let (mut e, _) = env(&fake, roots, &[], true);
+        e.confirm = Box::new(|q| Ok(!q.starts_with("w1-k8s")));
+        destroy(&e, &dir, &lab, &[], false).unwrap();
+        assert!(fake.vms.borrow().contains_key("w1-k8s(lab)"));
+        assert!(
+            !fake.vms.borrow().contains_key("cp-k8s(lab)")
+                && !fake.vms.borrow().contains_key("w2-k8s(lab)")
+        );
+        let s = State::load(&dir).unwrap();
+        assert_eq!(s.nodes.keys().collect::<Vec<_>>(), ["w1-k8s"]);
+        let l = fake.log.borrow().clone();
+        let pos = |s: &str| l.iter().position(|x| x == s).unwrap();
+        assert!(
+            pos("unregistervm uuid-w2-k8s(lab) --delete")
+                < pos("unregistervm uuid-cp-k8s(lab) --delete")
+        );
+
+        e.confirm = Box::new(|_| panic!("-f이면 묻지 않는다"));
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        // 기본 VM은 남는다
+        assert_eq!(
+            fake.vms.borrow().keys().collect::<Vec<_>>(),
+            ["Ubuntu-k8s-1.0.0-arm64-base(k8slab)"]
+        );
+        assert!(State::load(&dir).unwrap().nodes.is_empty());
+        // 다시 up하면 새로 만든다
+        up::up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(fake.vms.borrow().len(), 4);
+    }
+
+    #[test]
+    fn snapshot_save_list_restore_like_vagrant() {
+        let (fake, roots, dir, lab) = running("snap");
+        let (e, waited) = env(&fake, roots, &[], true);
+        let save = |args: &[&str], force| {
+            let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            snapshot_save(&e, &dir, &lab, &a, force)
+        };
+        save(&["base-no-cni"], false).unwrap();
+        let out = snapshot_list(&e, &dir, &lab, &[]).unwrap();
+        assert!(
+            out.contains("==> cp-k8s:\nbase-no-cni\n==> w1-k8s:\nbase-no-cni\n"),
+            "{out}"
+        );
+        // 같은 이름은 --force일 때만 바꾼다
+        assert!(save(&["base-no-cni"], false)
+            .unwrap_err()
+            .contains("--force"));
+        save(&["cp-k8s", "base-no-cni"], true).unwrap();
+        assert!(fake.has("snapshot uuid-cp-k8s(lab) delete base-no-cni"));
+
+        // 되돌리면 저장됨 상태로 돌아와 다시 시작만 한다
+        fake.log.borrow_mut().clear();
+        waited.borrow_mut().clear();
+        let a = vec!["base-no-cni".to_string()];
+        snapshot_restore(&e, &dir, &lab, &a, true, true).unwrap();
+        assert!(fake.has("controlvm uuid-cp-k8s(lab) poweroff"));
+        assert!(fake.has("snapshot uuid-cp-k8s(lab) restore base-no-cni"));
+        assert!(fake.has("startvm uuid-cp-k8s(lab)") && !fake.has("modifyvm uuid-cp-k8s(lab)"));
+        assert_eq!(*waited.borrow(), vec![60010, 60101, 60102]);
+
+        // --no-start
+        fake.log.borrow_mut().clear();
+        let a = vec!["w1-k8s".to_string(), "base-no-cni".to_string()];
+        snapshot_restore(&e, &dir, &lab, &a, true, false).unwrap();
+        assert!(!fake.has("startvm"));
+        assert_eq!(fake.vms.borrow()["w1-k8s(lab)"].state, "saved");
+
+        let a = vec!["none".to_string()];
+        assert!(snapshot_restore(&e, &dir, &lab, &a, true, true)
+            .unwrap_err()
+            .contains("none"));
+        let out = snapshot_list(&e, &dir, &lab, &["w2-k8s".into()]).unwrap();
+        assert_eq!(out, "==> w2-k8s:\nbase-no-cni\n");
+    }
+
+    #[test]
+    fn odd_vm_states_do_not_stop_the_other_vms() {
+        let (fake, roots, dir, lab) = running("odd");
+        fake.set_state("cp-k8s(lab)", "gurumeditation");
+        fake.set_state("w1-k8s(lab)", "aborted-saved");
+        fake.set_state("w2-k8s(lab)", "inaccessible");
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let out = status(&e, &dir, &lab, &[]).unwrap();
+        assert!(
+            out.contains("cp-k8s                    gurumeditation (virtualbox)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("w1-k8s                    aborted-saved (virtualbox)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("w2-k8s                    inaccessible (virtualbox)"),
+            "{out}"
+        );
+
+        // gurumeditation은 정상 종료를 시도하지 않고 전원을 끊는다. aborted-saved는 그대로 두고 inaccessible은 건너뛴다
+        halt(&e, &dir, &lab, &[], false).unwrap();
+        assert!(fake.has("controlvm uuid-cp-k8s(lab) poweroff"));
+        assert_eq!(log.count("systemctl poweroff"), 0);
+        assert!(!fake.has("discardstate"));
+
+        fake.set_state("cp-k8s(lab)", "gurumeditation");
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        let left: Vec<String> = fake.vms.borrow().keys().cloned().collect();
+        assert!(left.contains(&"w2-k8s(lab)".to_string()));
+        assert!(
+            !left.contains(&"cp-k8s(lab)".to_string())
+                && !left.contains(&"w1-k8s(lab)".to_string())
+        );
+        assert_eq!(
+            State::load(&dir).unwrap().nodes.keys().collect::<Vec<_>>(),
+            ["w2-k8s"]
+        );
+    }
+
+    #[test]
+    fn restore_works_from_saved_and_stuck_vms() {
+        let (fake, roots, dir, lab) = running("restore-odd");
+        let (e, _) = env(&fake, roots, &[], true);
+        snapshot_save(&e, &dir, &lab, &["base".to_string()], false).unwrap();
+        fake.set_state("cp-k8s(lab)", "gurumeditation");
+        fake.set_state("w1-k8s(lab)", "saved");
+        fake.log.borrow_mut().clear();
+        snapshot_restore(&e, &dir, &lab, &["base".to_string()], true, true).unwrap();
+        let l = fake.log.borrow().clone();
+        let pos = |s: &str| {
+            l.iter()
+                .position(|x| x == s)
+                .unwrap_or_else(|| panic!("{s}: {l:?}"))
+        };
+        assert!(
+            pos("controlvm uuid-cp-k8s(lab) poweroff")
+                < pos("snapshot uuid-cp-k8s(lab) restore base")
+        );
+        assert!(
+            pos("discardstate uuid-w1-k8s(lab)") < pos("snapshot uuid-w1-k8s(lab) restore base")
+        );
+    }
+
+    #[test]
+    fn halt_does_not_wait_when_ssh_is_down() {
+        let (fake, roots, dir, lab) = running("halt-nossh");
+        let (mut e, _) = env(&fake, roots, &[], true);
+        e.graceful_halt = Duration::from_secs(30);
+        e.connect = Box::new(|_| Err("접속 실패".into()));
+        let start = Instant::now();
+        halt(&e, &dir, &lab, &[], false).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            fake.log
+                .borrow()
+                .iter()
+                .filter(|x| x.ends_with(" poweroff"))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn destroy_reports_declined_answers() {
+        let (fake, roots, dir, lab) = running("declined");
+        let (mut e, _) = env(&fake, roots, &[], true);
+        e.confirm = Box::new(|_| Ok(false));
+        let a = destroy(&e, &dir, &lab, &[], false).unwrap();
+        assert_eq!(
+            a,
+            Declined {
+                declined: 3,
+                asked: 3
+            }
+        );
+        e.confirm = Box::new(|q| Ok(q.starts_with("w2-k8s")));
+        let a = destroy(&e, &dir, &lab, &[], false).unwrap();
+        assert_eq!(
+            a,
+            Declined {
+                declined: 2,
+                asked: 3
+            }
+        );
+        assert_eq!(
+            destroy(&e, &dir, &lab, &[], true).unwrap(),
+            Declined::default()
+        );
+    }
+}

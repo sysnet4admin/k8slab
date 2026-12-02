@@ -1,0 +1,26 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+# each of components to install
+k8s_V = "1.26.00-00"  # Kubernetes (applying TBD)
+docker_V = "5:29.3.1-1~ubuntu.24.04~noble"  # Docker
+ctrd_V = "1.6.18-1"  # Containerd
+## /configuration variables ##
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/k8s-demo-set(github_SysNet4Admin)"
+
+[[node]]
+name = "kwok-cluster"
+vm_name = "kwok-cluster"
+hostname = "kwok-cluster"
+cpus = 1
+memory = 1024
+ip = "192.168.1.202"
+ssh_port = 60202
+provision = [
+  { script = "kwok-build.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"], env = { PATH = "$PATH:/usr/local/bin" } },
+]

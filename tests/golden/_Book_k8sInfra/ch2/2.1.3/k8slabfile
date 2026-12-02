@@ -1,0 +1,14 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert).
+
+# All Vagrant configuration is done below. The "2" in Vagrant.configure
+# configures the configuration version (we support older styles for
+# backwards compatibility). Please don't change it unless you know what
+# you're doing.
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+
+[[node]]
+name = "default"

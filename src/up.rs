@@ -1,0 +1,1099 @@
+//! `k8slab up`. 설계와 근거는 `docs/up.md`에 있다.
+//!
+//! VM 만들기(연결 복제), 네트워크, 부팅, SSH 로그인 대기, 게스트 설정(호스트 이름, 고정 IP), 프로비저닝, 상태 기록.
+//! box가 캐시에 없으면 카탈로그에서 받는다. reboot와 추가 디스크는 4단계에서 더한다.
+
+use crate::boxes::{self, BoxDir};
+use crate::guest::{self, Remote};
+use crate::lab::{self, Lab, Node};
+use crate::state::{NodeState, Provision, State};
+use crate::vbox::{Runner, Vbox, VmInfo, VmState};
+use std::collections::{BTreeMap, HashSet};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// `up`의 옵션
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// 올릴 노드 이름. 비어 있으면 모두
+    pub names: Vec<String>,
+    pub no_provision: bool,
+}
+
+/// SSH 로그인 대기. 포트, 기다릴 시간, VM이 아직 실행 중인지 확인하는 함수를 받는다
+pub type WaitSsh = Box<dyn Fn(u16, Duration, &dyn Fn() -> bool) -> Result<(), String>>;
+
+/// 로그인한 SSH 연결을 연다. 포트를 받는다
+pub type Connect = Box<dyn Fn(u16) -> Result<Box<dyn Remote>, String>>;
+
+/// 질문을 보여 주고 답이 y인지 돌려준다
+pub type Confirm = Box<dyn Fn(&str) -> Result<bool, String>>;
+
+/// 실행 환경(VBoxManage, 포트 확인, SSH 대기). 시험에서는 가짜로 바꾼다
+pub struct Env<R: Runner> {
+    pub vbox: Vbox<R>,
+    /// box를 찾을 곳
+    pub box_roots: Vec<PathBuf>,
+    /// `arm64` 또는 `amd64`
+    pub arch: &'static str,
+    /// macOS는 `hostonlynet`, 그 밖에는 `hostonlyif`
+    pub host_only_net: bool,
+    /// 호스트의 그 포트를 다른 프로그램이 사용 중인지
+    pub port_busy: Box<dyn Fn(u16) -> bool>,
+    pub wait_ssh: WaitSsh,
+    pub connect: Connect,
+    /// 프로비저닝 출력 1줄을 보여 준다
+    pub print: Box<dyn Fn(&str)>,
+    /// 지금 시각(초). netplan 임시 파일 이름에 사용한다
+    pub now: Box<dyn Fn() -> u64>,
+    /// `halt`가 정상 종료를 기다리는 시간(베이그런트 `graceful_halt_timeout` 60초)
+    pub graceful_halt: Duration,
+    /// 사용자에게 묻고 답이 y인지 돌려준다(`destroy`)
+    pub confirm: Confirm,
+    /// 새 VM의 UUID를 정한다(VM 이름을 받는다)
+    pub new_uuid: Box<dyn Fn(&str) -> String>,
+}
+
+/// SSH 로그인을 기다리는 시간
+const SSH_LIMIT: Duration = Duration::from_secs(300);
+
+/// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
+pub fn load_lab(dir: &Path) -> Result<Lab, String> {
+    let read = |p: &Path| {
+        std::fs::read_to_string(p).map_err(|e| format!("{} 읽기 실패: {e}", p.display()))
+    };
+    let k = dir.join("k8slabfile");
+    if k.is_file() {
+        return lab::parse(&read(&k)?).map_err(|e| format!("{}: {e}", k.display()));
+    }
+    let v = dir.join("Vagrantfile");
+    if v.is_file() {
+        return lab::from_vagrantfile(&read(&v)?)
+            .map(|(l, _)| l)
+            .map_err(|e| format!("{}: {e}", v.display()));
+    }
+    Err(format!(
+        "{}에 k8slabfile도 Vagrantfile도 없다",
+        dir.display()
+    ))
+}
+
+/// VM 이름이 없는 노드의 VirtualBox 이름. 베이그런트처럼 `<폴더>_<노드>`에서 영문, 숫자, `-`, `_` 밖의 글자를 뺀다
+/// (`action/set_name.rb`. 베이그런트는 시각과 난수를 더 붙인다)
+pub fn default_vm_name(folder: &str, node: &str) -> String {
+    format!("{folder}_{node}")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect()
+}
+
+/// SSH 포트를 정한다. 지정한 포트(없으면 2222)가 사용 중이면 2200~2250에서 가장 낮은 빈 포트.
+/// 돌려주는 bool은 지정한 포트에서 바뀌었는지다(`action/builtin/handle_forwarded_port_collisions.rb`).
+/// 부팅할 때마다 다시 정한다. 새로 복제한 VM에는 box의 기본 규칙(ssh 2222)이 따라오므로 VM의 규칙은 참고하지 않는다
+pub fn choose_port(
+    configured: Option<u16>,
+    in_use: &dyn Fn(u16) -> bool,
+) -> Result<(u16, bool), String> {
+    let first = configured.unwrap_or(2222);
+    if !in_use(first) {
+        return Ok((first, false));
+    }
+    (2200..=2250)
+        .find(|p| !in_use(*p))
+        .map(|p| (p, true))
+        .ok_or_else(|| {
+            format!("SSH 포트 {first}번을 사용할 수 없고 2200~2250번에도 빈 포트가 없다")
+        })
+}
+
+/// IP의 /24 대역(앞 3자리)
+fn subnet(ip: Ipv4Addr) -> [u8; 3] {
+    let o = ip.octets();
+    [o[0], o[1], o[2]]
+}
+
+fn subnet_text(s: [u8; 3]) -> String {
+    format!("{}.{}.{}", s[0], s[1], s[2])
+}
+
+/// 마스크를 적용한 네트워크 주소
+fn network(ip: Ipv4Addr, mask: Ipv4Addr) -> u32 {
+    u32::from(ip) & u32::from(mask)
+}
+
+/// 노드들이 사용하는 대역마다 호스트 전용 네트워크를 찾고 없으면 만든다. 대역 → 네트워크(어댑터) 이름
+///
+/// 대역 충돌은 베이그런트와 같게 판단한다(`action/network.rb`, `driver/version_7_0.rb`의 `read_bridged_interfaces`).
+/// 호스트 네트워크의 네트워크 주소가 실습 대역과 같고 꺼져 있지 않으면 충돌이다. macOS에서는 이미 있는 호스트 전용
+/// 네트워크와 같은 대역의 인터페이스를 뺀다(실습 VM이 실행 중이면 VirtualBox의 `bridge100`이 192.168.1.1로 보인다).
+fn ensure_networks<R: Runner>(
+    env: &Env<R>,
+    nodes: &[&Node],
+) -> Result<BTreeMap<[u8; 3], String>, String> {
+    let mut subnets: Vec<[u8; 3]> = nodes.iter().filter_map(|n| n.ip).map(subnet).collect();
+    subnets.sort();
+    subnets.dedup();
+    if subnets.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let existing = if env.host_only_net {
+        env.vbox.host_only_nets()?
+    } else {
+        env.vbox.host_only_ifs()?
+    };
+    let bridged: Vec<_> = env
+        .vbox
+        .bridged()?
+        .into_iter()
+        .filter(|b| {
+            !(env.host_only_net
+                && existing
+                    .iter()
+                    .any(|h| network(h.ip, h.mask) == network(b.ip, b.mask)))
+        })
+        .collect();
+    let mut out = BTreeMap::new();
+    for s in subnets {
+        let lab_net = u32::from(Ipv4Addr::new(s[0], s[1], s[2], 0));
+        if let Some(b) = bridged
+            .iter()
+            .find(|b| b.up && network(b.ip, b.mask) == lab_net)
+        {
+            return Err(format!(
+                "{}.0/24 대역을 호스트의 네트워크({}, {})가 사용하고 있다. 호스트 전용 네트워크와 대역이 겹치면 VM에 접속할 수 없다",
+                subnet_text(s),
+                b.name,
+                b.ip
+            ));
+        }
+        let mask24 = Ipv4Addr::new(255, 255, 255, 0);
+        if let Some(h) = existing
+            .iter()
+            .find(|h| h.mask == mask24 && subnet(h.ip) == s)
+        {
+            out.insert(s, h.name.clone());
+            continue;
+        }
+        let name = if env.host_only_net {
+            let name = format!("k8slab-{}", subnet_text(s));
+            env.vbox
+                .create_host_only_net(&name, Ipv4Addr::new(s[0], s[1], s[2], 0))?;
+            name
+        } else {
+            env.vbox
+                .create_host_only_if(Ipv4Addr::new(s[0], s[1], s[2], 1))?
+        };
+        println!(
+            "==> 호스트 전용 네트워크를 만들었다: {name} ({}.0/24)",
+            subnet_text(s)
+        );
+        out.insert(s, name);
+    }
+    Ok(out)
+}
+
+/// box를 1번 가져와 스냅숏 `base`를 둔 기본 VM. 기본 VM은 부팅하거나 지우지 않는다
+fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String, String> {
+    let short = lab.box_name.rsplit('/').next().unwrap_or(&lab.box_name);
+    let name = format!("{short}-{}-{}-base(k8slab)", b.version, b.arch);
+    if env.vbox.info(&name)?.is_none() {
+        println!("==> 기본 VM 가져오기: {name}");
+        env.vbox
+            .import(&b.ovf().to_string_lossy(), &name, "/k8slab-base")?;
+    }
+    if !env.vbox.has_snapshot(&name, "base")? {
+        env.vbox.take_snapshot(&name, "base")?;
+    }
+    Ok(name)
+}
+
+/// 노드를 부팅할 때마다 다시 적용하는 VM 설정(`modifyvm` 인자)
+fn boot_settings(
+    lab: &Lab,
+    node: &Node,
+    nets: &BTreeMap<[u8; 3], String>,
+    host_only_net: bool,
+) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    let mut push = |xs: &[&str]| a.extend(xs.iter().map(|s| s.to_string()));
+    if let Some(g) = &lab.group {
+        push(&["--groups", g]);
+    }
+    if let Some(c) = node.cpus {
+        push(&["--cpus", &c.to_string()]);
+    }
+    if let Some(m) = node.memory {
+        push(&["--memory", &m.to_string()]);
+    }
+    push(&["--nic1", "nat"]);
+    if let Some(ip) = node.ip {
+        let net = &nets[&subnet(ip)];
+        if host_only_net {
+            push(&["--nic2", "hostonlynet", "--host-only-net2", net]);
+        } else {
+            push(&["--nic2", "hostonly", "--hostonlyadapter2", net]);
+        }
+        push(&["--nictype2", "82540EM", "--cableconnected2", "on"]);
+    }
+    a
+}
+
+/// `up` 본체. `dir`은 실습 폴더(상태를 둔다)
+/// 이름으로 노드를 고른다. 이름이 없으면 모든 노드(적힌 순서)
+pub fn select<'a>(lab: &'a Lab, names: &[String]) -> Result<Vec<&'a Node>, String> {
+    if names.is_empty() {
+        return Ok(lab.nodes.iter().collect());
+    }
+    names
+        .iter()
+        .map(|n| {
+            lab.nodes.iter().find(|x| &x.name == n).ok_or_else(|| {
+                let all: Vec<_> = lab.nodes.iter().map(|x| x.name.as_str()).collect();
+                format!("없는 노드: {n}(있는 노드: {})", all.join(", "))
+            })
+        })
+        .collect()
+}
+
+/// 이 폴더가 만든 노드의 VM. 기록이 없거나 VirtualBox에 VM이 없으면 None(not created)이다. 다른 곳이 만든 같은 이름의
+/// VM은 이 폴더의 VM으로 보지 않는다
+pub fn existing_vm<R: Runner>(
+    env: &Env<R>,
+    state: &State,
+    node: &Node,
+) -> Result<Option<VmInfo>, String> {
+    // UUID가 빈 기록(UUID를 미리 정하기 전의 기록)은 다음 `up`이 이어받는다. 이름으로 찾으면 다른 폴더의 VM일 수 있다
+    match state.nodes.get(&node.name) {
+        Some(s) if !s.uuid.is_empty() => env.vbox.info(&s.uuid),
+        _ => Ok(None),
+    }
+}
+
+pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Result<(), String> {
+    let nodes = select(lab, &opts.names)?;
+
+    check_sources(dir, &nodes)?;
+
+    let (major, minor) = env.vbox.version()?;
+    if (major, minor) < (7, 1) {
+        return Err(format!(
+            "VirtualBox {major}.{minor}은 지원하지 않는다. 7.1 이상을 설치한다"
+        ));
+    }
+
+    // 1. 노드마다 VM을 찾는다. 다른 곳이 만든 같은 이름의 VM이 있으면 네트워크나 box를 건드리기 전에 멈춘다
+    let folder = dir
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut state = State::load(dir)?;
+    let mut found: Vec<(&Node, String, Option<VmInfo>)> = Vec::new();
+    for node in nodes.iter().copied() {
+        let vm_name = node
+            .vm_name
+            .clone()
+            .unwrap_or_else(|| default_vm_name(&folder, &node.name));
+        let info = find_vm(env, dir, &mut state, node, &vm_name)?;
+        found.push((node, vm_name, info));
+    }
+
+    // 2. 네트워크
+    let nets = ensure_networks(env, &nodes)?;
+
+    // 3. box와 기본 VM은 새로 만들 노드가 있을 때만 준비한다(베이그런트도 VM이 없을 때만 box를 찾는다)
+    let base = if found.iter().any(|(_, _, i)| i.is_none()) {
+        let cached = boxes::find_cached(
+            &env.box_roots,
+            &lab.box_name,
+            lab.box_version.as_deref(),
+            env.arch,
+        );
+        let b = match cached {
+            Some(b) => b,
+            // 받은 box는 첫 곳(~/.k8slab/boxes)에 둔다
+            None => boxes::fetch(
+                env.box_roots
+                    .first()
+                    .ok_or("box를 둘 곳이 없다(홈 폴더를 찾지 못했다)")?,
+                &lab.box_name,
+                lab.box_url.as_deref(),
+                lab.box_version.as_deref(),
+                env.arch,
+            )?,
+        };
+        let name = ensure_base(env, lab, &b)?;
+        Some((name, b))
+    } else {
+        None
+    };
+
+    // 다른 실행 중인 VM이 포워딩하는 포트
+    let mut others: HashSet<u16> = HashSet::new();
+    for (_, uuid) in env.vbox.running_vms()? {
+        if let Some(i) = env.vbox.info(&uuid)? {
+            others.extend(i.forwards.iter().map(|f| f.host_port));
+        }
+    }
+
+    // 4. 노드마다 만들고 부팅하고 프로비저닝한다. 워커의 join은 컨트롤 플레인이 끝나 있어야 하므로 1대씩 끝까지 한다
+    let mut taken: HashSet<u16> = HashSet::new();
+    for (node, vm_name, info) in found {
+        let info = match info {
+            Some(i) => i,
+            None => {
+                let (base_vm, b) = base.as_ref().expect("만들 노드가 있으면 준비했다");
+                create(env, dir, &mut state, node, &vm_name, base_vm, b)?
+            }
+        };
+        let provision = state
+            .nodes
+            .get(&node.name)
+            .map(|s| s.provision)
+            .unwrap_or_default();
+        let in_use = |p: u16| taken.contains(&p) || others.contains(&p) || (env.port_busy)(p);
+        // 베이그런트 action_start: 실행 중이면 프로비저닝만, 저장됨이면 다시 시작하고 프로비저닝,
+        // 일시 정지면 풀기만, 그 밖에는 부팅하고 게스트 설정(호스트 이름, 고정 IP) 뒤 프로비저닝
+        let mut provision_now = !opts.no_provision && provision == Provision::None;
+        let (port, configure) = match info.state {
+            VmState::Running => {
+                println!("==> {}: 이미 실행 중이다", node.name);
+                let port = ssh_port_of(&info);
+                if let (true, Some(p)) = (provision_now, port) {
+                    wait(env, &info.uuid, p)?;
+                }
+                (port, false)
+            }
+            VmState::Saved => {
+                // 저장된 VM은 규칙을 바꿀 수 없다. 포트가 사용 중이면 멈춘다(베이그런트 action_resume)
+                let port = ssh_port_of(&info);
+                if let Some(p) = port.filter(|p| in_use(*p)) {
+                    return Err(format!(
+                        "{}: 저장된 상태의 VM이 사용할 SSH 포트 {p}번을 다른 프로그램이 사용하고 있다",
+                        node.name
+                    ));
+                }
+                println!("==> {}: 저장된 상태에서 다시 시작한다", node.name);
+                env.vbox.start(&info.uuid)?;
+                if let Some(p) = port {
+                    taken.insert(p);
+                    wait(env, &info.uuid, p)?;
+                }
+                (port, false)
+            }
+            VmState::Paused => {
+                println!("==> {}: 일시 정지를 푼다", node.name);
+                env.vbox.resume(&info.uuid)?;
+                provision_now = false;
+                (None, false)
+            }
+            _ => {
+                let port = boot(env, lab, node, &nets, &info, &in_use)?;
+                taken.insert(port);
+                (Some(port), true)
+            }
+        };
+        let configure = configure && (node.hostname.is_some() || node.ip.is_some());
+        if configure || provision_now {
+            let port =
+                port.ok_or_else(|| format!("{}: VM에 SSH 포트 규칙(ssh)이 없다", node.name))?;
+            let mut remote = (env.connect)(port)?;
+            if configure {
+                configure_guest(env, &mut *remote, node)?;
+            }
+            if provision_now {
+                run_provision(dir, &mut state, node, &mut *remote, &env.print)?;
+            }
+        }
+        if opts.no_provision && provision == Provision::None {
+            println!(
+                "==> {}: --no-provision이라 프로비저닝하지 않는다",
+                node.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 프로비저닝 파일이 모두 있는지 VM을 건드리기 전에 확인한다. 베이그런트도 설정 검사(ConfigValidate)에서 셸 스크립트와
+/// 복사할 파일이 있는지 본다. 프로비저닝 도중에 파일이 없다는 것을 알면 상태가 "시작함"으로 남아 다시 할 수 없다
+fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
+    for node in nodes {
+        for p in &node.provision {
+            let (what, path) = match p {
+                lab::Provision::Script { path, .. } => ("스크립트", path),
+                lab::Provision::Copy { source, .. } => ("복사할 파일", source),
+                lab::Provision::Inline { .. } => continue,
+            };
+            let full = dir.join(path);
+            if full.is_dir() {
+                return Err(format!(
+                    "{}: {what}가 폴더다(폴더 복사는 지원하지 않는다): {}",
+                    node.name,
+                    full.display()
+                ));
+            }
+            if !full.is_file() {
+                return Err(format!("{}: {what}가 없다: {}", node.name, full.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 부팅할 때마다 하는 게스트 설정. 베이그런트처럼 호스트 이름을 먼저, 고정 IP를 다음에 한다
+/// (`action_boot`에서 SetHostname이 Network보다 안쪽에 있어 먼저 끝난다)
+fn configure_guest<R: Runner>(env: &Env<R>, r: &mut dyn Remote, node: &Node) -> Result<(), String> {
+    if let Some(h) = &node.hostname {
+        if guest::change_host_name(r, h)? {
+            println!("==> {}: 호스트 이름을 {h}(으)로 바꿨다", node.name);
+        }
+    }
+    if let Some(ip) = node.ip {
+        println!("==> {}: 고정 IP 설정(eth1 {ip}/24)", node.name);
+        guest::configure_network(r, ip, (env.now)())?;
+    }
+    Ok(())
+}
+
+/// 프로비저닝을 적힌 순서대로 1번 한다. 시작하기 전에 상태를 "시작함"으로 적어 실패해도 다시 하지 않는다(베이그런트의
+/// sentinel과 같다)
+fn run_provision(
+    dir: &Path,
+    state: &mut State,
+    node: &Node,
+    r: &mut dyn Remote,
+    print: &dyn Fn(&str),
+) -> Result<(), String> {
+    let set = |state: &mut State, p: Provision| -> Result<(), String> {
+        if let Some(s) = state.nodes.get_mut(&node.name) {
+            s.provision = p;
+        }
+        state.save(dir)
+    };
+    set(state, Provision::Started)?;
+    let read = |p: &str| {
+        let path = dir.join(p);
+        std::fs::read(&path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))
+    };
+    let total = node.provision.len();
+    for (i, p) in node.provision.iter().enumerate() {
+        let mut printer = guest::LinePrinter::new(&node.name, print);
+        let (what, code) = match p {
+            lab::Provision::Script { path, args, env } => {
+                println!("==> {}: 프로비저닝 {}/{total}: {path}", node.name, i + 1);
+                let script = read(path)?;
+                let code = guest::run_shell(r, &script, args, env, &mut |s, d| printer.feed(s, d))?;
+                (path.clone(), code)
+            }
+            lab::Provision::Inline { command } => {
+                println!(
+                    "==> {}: 프로비저닝 {}/{total}: inline 스크립트",
+                    node.name,
+                    i + 1
+                );
+                let code = guest::run_shell(
+                    r,
+                    command.as_bytes(),
+                    &[],
+                    &Default::default(),
+                    &mut |s, d| printer.feed(s, d),
+                )?;
+                ("inline 스크립트".to_string(), code)
+            }
+            lab::Provision::Copy { source, to } => {
+                println!(
+                    "==> {}: 프로비저닝 {}/{total}: {source} => {to}",
+                    node.name,
+                    i + 1
+                );
+                let path = dir.join(source);
+                let meta = std::fs::metadata(&path)
+                    .map_err(|e| format!("{} 읽기 실패: {e}", path.display()))?;
+                guest::copy(r, &read(source)?, guest::local_mode(&meta), source, to)?;
+                (source.clone(), 0)
+            }
+        };
+        printer.flush();
+        if code != 0 {
+            return Err(format!(
+                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했다. 출력은 위에 있다. \
+                 베이그런트처럼 다음 up에서도 다시 하지 않는다. 다시 하려면 VM을 지우고 up을 실행한다",
+                node.name
+            ));
+        }
+    }
+    set(state, Provision::Done)
+}
+
+/// 노드의 VM을 찾는다(`docs/up.md`의 "노드 상태"). 없으면 None(새로 만든다)
+fn find_vm<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    state: &mut State,
+    node: &Node,
+    vm_name: &str,
+) -> Result<Option<VmInfo>, String> {
+    if let Some(s) = state.nodes.get(&node.name).cloned() {
+        if !s.uuid.is_empty() {
+            if let Some(info) = env.vbox.info(&s.uuid)? {
+                return Ok(Some(info));
+            }
+            println!(
+                "==> {}: 기록된 VM이 없어(밖에서 지움) 새로 만든다",
+                node.name
+            );
+        } else if let Some(info) = env.vbox.info(&s.vm)? {
+            // 복제한 뒤 UUID를 적기 전에 중단된 경우: 그 VM을 이어받는다
+            state.nodes.insert(
+                node.name.clone(),
+                NodeState {
+                    uuid: info.uuid.clone(),
+                    ..s
+                },
+            );
+            state.save(dir)?;
+            return Ok(Some(info));
+        }
+        state.nodes.remove(&node.name);
+        state.save(dir)?;
+    }
+    if env.vbox.info(vm_name)?.is_some() {
+        return Err(format!(
+            "VirtualBox에 같은 이름의 VM이 이미 있다: {vm_name}. 다른 실습 폴더나 베이그런트가 만든 VM이다. \
+             베이그런트가 만들었으면 그 폴더에서 vagrant destroy로 지운 뒤 다시 실행한다"
+        ));
+    }
+    Ok(None)
+}
+
+/// 기본 VM에서 연결 복제하고 NIC1 MAC을 box 값으로 맞춘다(베이그런트 `action/match_mac_address.rb`, VM을 만들 때 1번)
+fn create<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    state: &mut State,
+    node: &Node,
+    vm_name: &str,
+    base: &str,
+    b: &BoxDir,
+) -> Result<VmInfo, String> {
+    println!("==> {}: VM 만들기(연결 복제): {vm_name}", node.name);
+    // UUID를 정해 복제 직전에 기록하고 그 UUID로 복제한다. 복제 뒤 중단돼도 다음 실행에서 이 VM을 찾는다. 다른 폴더가
+    // 같은 이름으로 만든 VM은 UUID가 달라 건드리지 않는다
+    let uuid = (env.new_uuid)(vm_name);
+    state.nodes.insert(
+        node.name.clone(),
+        NodeState {
+            vm: vm_name.to_string(),
+            uuid: uuid.clone(),
+            provision: Provision::None,
+        },
+    );
+    state.save(dir)?;
+    if let Err(e) = env.vbox.clone_linked(base, "base", vm_name, &uuid) {
+        let _ = env.vbox.delete(&uuid);
+        state.nodes.remove(&node.name);
+        state.save(dir)?;
+        return Err(e);
+    }
+    let info = env
+        .vbox
+        .info(&uuid)?
+        .ok_or_else(|| format!("만든 VM을 찾지 못했다: {vm_name}"))?;
+    if let Some(mac) = &b.base_mac {
+        env.vbox
+            .modify(&info.uuid, &["--macaddress1".into(), mac.clone()])?;
+    }
+    Ok(info)
+}
+
+pub fn ssh_port_of(info: &VmInfo) -> Option<u16> {
+    info.forwards
+        .iter()
+        .find(|f| f.name == "ssh")
+        .map(|f| f.host_port)
+}
+
+/// SSH 로그인을 기다린다. 기다리는 동안 VM이 꺼지면 바로 멈춘다
+pub fn wait<R: Runner>(env: &Env<R>, uuid: &str, port: u16) -> Result<(), String> {
+    let alive = || matches!(env.vbox.info(uuid), Ok(Some(i)) if i.state == VmState::Running);
+    (env.wait_ssh)(port, SSH_LIMIT, &alive)
+}
+
+/// 멈춰 있는 VM에 설정을 다시 적용하고 부팅해 SSH 로그인을 기다린다. 사용한 SSH 포트를 돌려준다
+fn boot<R: Runner>(
+    env: &Env<R>,
+    lab: &Lab,
+    node: &Node,
+    nets: &BTreeMap<[u8; 3], String>,
+    info: &VmInfo,
+    in_use: &dyn Fn(u16) -> bool,
+) -> Result<u16, String> {
+    let settings = boot_settings(lab, node, nets, env.host_only_net);
+    env.vbox.modify(&info.uuid, &settings)?;
+    // 베이그런트의 sane_defaults처럼 따로 실행하고 실패해도 넘어간다(VirtualBox 버전에 따라 받지 않는 옵션일 수 있다)
+    for opt in [["--rtcuseutc", "on"], ["--natdnsproxy1", "on"]] {
+        let _ = env.vbox.modify(&info.uuid, &opt.map(String::from));
+    }
+    // NIC1의 규칙을 모두 지운다. amd64 box에는 ssh(2222) 규칙이 이미 들어 있다
+    for f in &info.forwards {
+        env.vbox.modify(
+            &info.uuid,
+            &["--natpf1".into(), "delete".into(), f.name.clone()],
+        )?;
+    }
+    let (port, changed) = choose_port(node.ssh_port, in_use)?;
+    if changed {
+        println!(
+            "알림: {}의 SSH 포트 {}번을 다른 프로그램이 사용하고 있어 {port}번으로 바꿨다",
+            node.name,
+            node.ssh_port.unwrap_or(2222)
+        );
+    }
+    // 포트를 지정하지 않은 노드는 베이그런트처럼 127.0.0.1에만 연다
+    let host_ip = if node.ssh_port.is_some() {
+        ""
+    } else {
+        "127.0.0.1"
+    };
+    env.vbox.modify(
+        &info.uuid,
+        &["--natpf1".into(), format!("ssh,tcp,{host_ip},{port},,22")],
+    )?;
+    println!("==> {}: 부팅(SSH 127.0.0.1:{port})", node.name);
+    env.vbox.start(&info.uuid)?;
+    wait(env, &info.uuid, port)?;
+    Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::testutil::*;
+
+    #[test]
+    fn configures_guest_then_provisions_once_in_order() {
+        let (roots, dir) = setup_prov("prov");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+
+        let sent: Vec<(u16, String)> = log.sent.borrow().clone();
+        let pos = |port: u16, needle: &str| {
+            sent.iter()
+                .position(|(p, t)| *p == port && t.contains(needle))
+                .unwrap_or_else(|| panic!("{port}에 보내지 않았다: {needle}"))
+        };
+        // 컨트롤 플레인: 호스트 이름, 고정 IP, script, inline, copy 순서. 그다음 워커
+        let order = [
+            pos(60010, "hostnamectl set-hostname 'cp-k8s'"),
+            pos(60010, "- 192.168.1.10/24"),
+            pos(60010, "'/tmp/vagrant-shell'; fi\necho a\n"),
+            pos(
+                60010,
+                "PATH=\"$PATH:/usr/local/bin\" /tmp/vagrant-shell \"1.35.0\"",
+            ),
+            pos(60010, "'/tmp/vagrant-shell'; fi\necho inline"),
+            pos(60010, "'c.txt'; fi\nraw\r\n"),
+            pos(60101, "hostnamectl set-hostname 'w1-k8s'"),
+            pos(60101, "'/tmp/vagrant-shell'; fi\necho w\n"),
+        ];
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        assert_eq!(provision_of(&dir, "cp"), Provision::Done);
+        assert!(log.printed.borrow().iter().any(|l| l == "    cp: ok"));
+
+        // 끈 뒤 다시 up: 게스트 설정은 다시 하고 프로비저닝은 하지 않는다
+        fake.set_state("cp(prov)", "poweroff");
+        log.clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(log.count("hostnamectl"), 1);
+        assert_eq!(log.count("netplan apply"), 1);
+        assert_eq!(log.count("/tmp/vagrant-shell"), 0);
+    }
+
+    #[test]
+    fn failed_provision_stops_and_is_not_repeated() {
+        let (roots, dir) = setup_prov("provfail");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        *log.fail.borrow_mut() = Some("/tmp/vagrant-shell \"1.35.0\"");
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
+        assert!(err.contains("a.sh") && err.contains("종료 코드 2"), "{err}");
+        assert_eq!(provision_of(&dir, "cp"), Provision::Started);
+        // 워커로 넘어가지 않는다
+        assert!(!fake.has("--name w1(prov)"));
+        assert!(log.printed.borrow().iter().any(|l| l == "    cp: boom"));
+
+        // 다시 up: 실행 중인 컨트롤 플레인은 다시 프로비저닝하지 않고 워커로 넘어간다
+        *log.fail.borrow_mut() = None;
+        log.clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(
+            log.sent
+                .borrow()
+                .iter()
+                .filter(|(p, _)| *p == 60010)
+                .count(),
+            0
+        );
+        assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+    }
+
+    #[test]
+    fn no_provision_then_up_provisions_running_vm() {
+        let (roots, dir) = setup_prov("noprov");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, waited) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        let opts = Options {
+            names: vec![],
+            no_provision: true,
+        };
+        up(&e, &dir, &lab, &opts).unwrap();
+        assert_eq!(log.count("hostnamectl"), 2);
+        assert_eq!(log.count("/tmp/vagrant-shell"), 0);
+        assert_eq!(provision_of(&dir, "cp"), Provision::None);
+
+        // 실행 중인 VM이지만 프로비저닝하지 않았으므로 SSH를 기다린 뒤 프로비저닝한다. 게스트 설정은 다시 하지 않는다
+        log.clear();
+        waited.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(*waited.borrow(), vec![60010, 60101]);
+        assert_eq!(log.count("hostnamectl"), 0);
+        assert_eq!(provision_of(&dir, "cp"), Provision::Done);
+        assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+    }
+
+    #[test]
+    fn missing_provision_file_stops_before_any_vm() {
+        let (roots, dir) = setup_prov("missing");
+        std::fs::remove_file(dir.join("w.sh")).unwrap();
+        let fake = Fake::default();
+        let (e, _) = env(&fake, roots, &[], true);
+        let err = up(
+            &e,
+            &dir,
+            &lab::parse(PROV_LAB).unwrap(),
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("w1") && err.contains("w.sh"), "{err}");
+        assert!(
+            fake.log.borrow().is_empty(),
+            "VBoxManage를 실행하지 않아야 한다"
+        );
+
+        std::fs::create_dir(dir.join("w.sh")).unwrap();
+        let err = up(
+            &e,
+            &dir,
+            &lab::parse(PROV_LAB).unwrap(),
+            &Options::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("폴더"), "{err}");
+    }
+
+    #[test]
+    fn paused_vm_is_only_resumed() {
+        let (roots, dir) = setup_prov("paused");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        let no = Options {
+            names: vec!["cp".into()],
+            no_provision: true,
+        };
+        up(&e, &dir, &lab, &no).unwrap();
+        fake.set_state("cp(prov)", "paused");
+        log.clear();
+        up(&e, &dir, &lab, &only("cp")).unwrap();
+        assert!(fake.has("controlvm uuid-cp(prov) resume"));
+        assert!(log.sent.borrow().is_empty());
+    }
+
+    fn only(name: &str) -> Options {
+        Options {
+            names: vec![name.into()],
+            no_provision: false,
+        }
+    }
+
+    const VAGRANT_NET: &str = "Name:            vagrantnet-vbox1\nGUID:            5cab\n\n\
+        State:           Enabled\nNetworkMask:     255.255.255.0\nLowerIP:         192.168.1.0\n\
+        UpperIP:         192.168.1.0\n";
+
+    #[test]
+    fn creates_and_boots_in_order() {
+        let (roots, dir) = setup("fresh");
+        let fake = Fake::default();
+        let (e, waited) = env(&fake, roots, &[], true);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(fake.has(
+            "hostonlynet add --name k8slab-192.168.1 --netmask 255.255.255.0 --lower-ip 192.168.1.0"
+        ));
+        assert!(fake.has("snapshot Ubuntu-k8s-1.0.0-arm64-base(k8slab) take base"));
+        assert!(fake.has(
+            "clonevm Ubuntu-k8s-1.0.0-arm64-base(k8slab) --snapshot base --options link --name cp-k8s(lab) --uuid uuid-cp-k8s(lab) --register"
+        ));
+        assert!(fake.has("modifyvm uuid-cp-k8s(lab) --macaddress1 08002726B90E"));
+        assert!(fake.has(
+            "modifyvm uuid-cp-k8s(lab) --groups /k8s-lab --cpus 2 --memory 2048 --nic1 nat \
+             --nic2 hostonlynet --host-only-net2 k8slab-192.168.1 --nictype2 82540EM --cableconnected2 on"
+        ));
+        // box의 기본 규칙을 지우고 SSH 규칙 1개만 남는다
+        assert_eq!(fake.rules("cp-k8s(lab)"), ["ssh,tcp,,60010,,22"]);
+        assert_eq!(*waited.borrow(), vec![60010, 60101, 60102]);
+        let s = State::load(&dir).unwrap();
+        assert_eq!(s.nodes["w2-k8s"].uuid, "uuid-w2-k8s(lab)");
+        assert_eq!(s.nodes["w2-k8s"].vm, "w2-k8s(lab)");
+
+        // 다시 실행하면 실행 중인 VM은 건너뛰고 box도 찾지 않는다
+        fake.log.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(!fake.has("clonevm") && !fake.has("startvm") && !fake.has("snapshot"));
+
+        // 꺼진 VM은 설정을 다시 적용하고 부팅한다. 규칙은 1개만 남고 MAC은 다시 바꾸지 않는다
+        fake.set_state("cp-k8s(lab)", "poweroff");
+        fake.log.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(fake.rules("cp-k8s(lab)"), ["ssh,tcp,,60010,,22"]);
+        assert!(fake.has("startvm uuid-cp-k8s(lab)") && !fake.has("--macaddress1"));
+    }
+
+    #[test]
+    fn downloads_missing_box_then_imports_it() {
+        let (_, dir) = setup("download");
+        let empty = dir.parent().unwrap().join("empty-boxes");
+        let data = boxes::testserver::box_file(true, 5000);
+        let url = boxes::testserver::catalog_server(data.clone(), boxes::testserver::sha256(&data));
+        let fake = Fake::default();
+        let (mut e, _) = env(&fake, empty.clone(), &[], true);
+        e.arch = "amd64";
+        let lab = lab::parse(&LAB.replace(
+            "group = \"/k8s-lab\"",
+            &format!("group = \"/k8s-lab\"\nbox_url = \"{url}\""),
+        ))
+        .unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // Windows에서도 맞도록 경로를 구성 요소마다 join한다
+        let ovf = [
+            "sysnet4admin-VAGRANTSLASH-Ubuntu-k8s",
+            "1.0.0",
+            "amd64",
+            "virtualbox",
+            "box.ovf",
+        ]
+        .iter()
+        .fold(empty.clone(), |p, c| p.join(c));
+        assert!(fake.has(&format!("import {}", ovf.display())));
+        assert!(fake.has("--vmname Ubuntu-k8s-1.0.0-amd64-base(k8slab)"));
+        assert!(fake.has("modifyvm uuid-cp-k8s(lab) --macaddress1 080027000001"));
+    }
+
+    #[test]
+    fn existing_vms_need_no_box() {
+        let (roots, dir) = setup("nobox");
+        let fake = Fake::default();
+        let (e, _) = env(&fake, roots.clone(), &[], true);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        std::fs::remove_dir_all(&roots).unwrap();
+        for n in ["cp-k8s(lab)", "w1-k8s(lab)", "w2-k8s(lab)"] {
+            fake.set_state(n, "poweroff");
+        }
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+    }
+
+    #[test]
+    fn reuses_network_and_checks_collisions_like_vagrant() {
+        let (roots, dir) = setup("nets");
+        let fake = Fake::default();
+        *fake.hostonlynets.borrow_mut() = VAGRANT_NET.into();
+        // 실습 VM이 실행 중이면 VirtualBox의 bridge100이 192.168.1.1로 보인다. 충돌이 아니다.
+        // 192.168.0.0/16 Wi-Fi도 네트워크 주소가 달라 충돌이 아니다(베이그런트와 같다)
+        *fake.bridged.borrow_mut() = "Name:            bridge100\nIPAddress:       192.168.1.1\n\
+            NetworkMask:     255.255.255.0\nStatus:          Up\n\nName:            en0: Wi-Fi\n\
+            IPAddress:       192.168.0.5\nNetworkMask:     255.255.0.0\nStatus:          Up\n"
+            .into();
+        let (e, _) = env(&fake, roots, &[], true);
+        up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
+        assert!(!fake.has("hostonlynet add"));
+        assert!(fake.has("--host-only-net2 vagrantnet-vbox1"));
+
+        // 호스트 Wi-Fi가 실습 대역과 같고 그 대역의 호스트 전용 네트워크가 아직 없으면 멈춘다
+        let (roots2, dir2) = setup("clash2");
+        let fake2 = Fake::default();
+        *fake2.bridged.borrow_mut() =
+            "Name:            en0: Wi-Fi\nIPAddress:       192.168.2.30\n\
+            NetworkMask:     255.255.255.0\nStatus:          Up\n"
+                .into();
+        let (e2, _) = env(&fake2, roots2, &[], true);
+        let lab2 = lab::parse(&LAB.replace("192.168.1.", "192.168.2.")).unwrap();
+        let err = up(&e2, &dir2, &lab2, &Options::default()).unwrap_err();
+        assert!(
+            err.contains("192.168.2.0/24") && err.contains("en0"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn windows_adapter_is_removed_when_ip_fails() {
+        let (roots, dir) = setup("win");
+        let fake = Fake {
+            fail_ipconfig: true,
+            ..Default::default()
+        };
+        let (e, _) = env(&fake, roots, &[], false);
+        assert!(up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).is_err());
+        assert!(fake.has("hostonlyif remove VirtualBox Host-Only Ethernet Adapter #2"));
+    }
+
+    #[test]
+    fn stops_on_vm_from_elsewhere_before_touching_anything() {
+        let (roots, dir) = setup("clash");
+        let fake = Fake::default();
+        fake.add_vm("cp-k8s(lab)", "poweroff", &[]);
+        let (e, _) = env(&fake, roots, &[], true);
+        let err = up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap_err();
+        assert!(
+            err.contains("cp-k8s(lab)") && err.contains("vagrant destroy"),
+            "{err}"
+        );
+        assert!(!fake.has("clonevm") && !fake.has("import") && !fake.has("hostonlynet"));
+    }
+
+    #[test]
+    fn adopts_vm_cloned_before_interruption() {
+        let (roots, dir) = setup("adopt");
+        let fake = Fake::default();
+        fake.add_vm("cp-k8s(lab)", "poweroff", &[]);
+        let mut s = State::default();
+        s.nodes.insert(
+            "cp-k8s".into(),
+            NodeState {
+                vm: "cp-k8s(lab)".into(),
+                uuid: String::new(),
+                provision: Provision::None,
+            },
+        );
+        s.save(&dir).unwrap();
+        let (e, _) = env(&fake, roots, &[], true);
+        up(&e, &dir, &lab::parse(LAB).unwrap(), &only("cp-k8s")).unwrap();
+        assert_eq!(
+            State::load(&dir).unwrap().nodes["cp-k8s"].uuid,
+            "uuid-cp-k8s(lab)"
+        );
+        assert!(!fake.has("clonevm"));
+    }
+
+    #[test]
+    fn recreates_when_recorded_vm_is_gone_and_cleans_failed_clone() {
+        let (roots, dir) = setup("stale");
+        let mut s = State::default();
+        s.nodes.insert(
+            "cp-k8s".into(),
+            NodeState {
+                vm: "cp-k8s(lab)".into(),
+                uuid: "uuid-gone".into(),
+                provision: Provision::Done,
+            },
+        );
+        s.save(&dir).unwrap();
+        let fake = Fake {
+            fail_clone: true,
+            ..Default::default()
+        };
+        let (e, _) = env(&fake, roots, &[], true);
+        assert!(up(&e, &dir, &lab::parse(LAB).unwrap(), &only("cp-k8s")).is_err());
+        assert!(fake.has("clonevm") && fake.has("unregistervm uuid-cp-k8s(lab) --delete"));
+        assert!(State::load(&dir).unwrap().nodes.is_empty());
+    }
+
+    #[test]
+    fn saved_paused_and_busy_ports() {
+        let (roots, dir) = setup("states");
+        let fake = Fake::default();
+        let (e, waited) = env(&fake, roots.clone(), &[60101], true);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // 60101이 사용 중이라 w1은 2200을 사용한다
+        assert_eq!(*waited.borrow(), vec![60010, 2200, 60102]);
+        assert_eq!(fake.rules("w1-k8s(lab)"), ["ssh,tcp,,2200,,22"]);
+
+        fake.set_state("cp-k8s(lab)", "saved");
+        fake.set_state("w2-k8s(lab)", "paused");
+        fake.log.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(fake.has("startvm uuid-cp-k8s(lab)"));
+        assert!(fake.has("controlvm uuid-w2-k8s(lab) resume"));
+        assert!(!fake.has("modifyvm uuid-cp-k8s(lab)"));
+
+        // 저장된 VM의 포트를 다른 프로그램이 사용하면 멈춘다
+        fake.set_state("cp-k8s(lab)", "saved");
+        let (e2, _) = env(&fake, roots, &[60010], true);
+        assert!(up(&e2, &dir, &lab, &only("cp-k8s"))
+            .unwrap_err()
+            .contains("60010"));
+    }
+
+    #[test]
+    fn default_vm_without_ip_or_port() {
+        let (roots, dir) = setup("default");
+        let fake = Fake::default();
+        let (e, waited) = env(&fake, roots, &[], true);
+        let lab =
+            lab::parse("[lab]\nbox = \"sysnet4admin/Ubuntu-k8s\"\n[[node]]\nname = \"default\"\n")
+                .unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let name = default_vm_name(dir.file_name().unwrap().to_str().unwrap(), "default");
+        assert_eq!(fake.rules(&name), ["ssh,tcp,127.0.0.1,2222,,22"]);
+        assert_eq!(*waited.borrow(), vec![2222]);
+        assert!(!fake.has("--nic2") && !fake.has("hostonlynet"));
+    }
+
+    #[test]
+    fn port_rules() {
+        let busy = |set: &'static [u16]| move |p: u16| set.contains(&p);
+        assert_eq!(
+            choose_port(Some(60010), &busy(&[])).unwrap(),
+            (60010, false)
+        );
+        assert_eq!(choose_port(None, &busy(&[])).unwrap(), (2222, false));
+        assert_eq!(
+            choose_port(None, &busy(&[2222, 2200])).unwrap(),
+            (2201, true)
+        );
+        assert_eq!(
+            choose_port(Some(60010), &busy(&[60010])).unwrap(),
+            (2200, true)
+        );
+        assert!(choose_port(Some(1), &|_| true).is_err());
+    }
+
+    #[test]
+    fn names_vm_like_vagrant() {
+        assert_eq!(default_vm_name("2.1.3", "default"), "213_default");
+        assert_eq!(
+            default_vm_name("k8s-adv", "cp-k8s-1.35.1"),
+            "k8s-adv_cp-k8s-1351"
+        );
+    }
+
+    #[test]
+    fn unknown_name_is_an_error() {
+        let (roots, dir) = setup("names");
+        let fake = Fake::default();
+        let (e, _) = env(&fake, roots, &[], true);
+        let err = up(&e, &dir, &lab::parse(LAB).unwrap(), &only("w9-k8s")).unwrap_err();
+        assert!(err.contains("w9-k8s") && err.contains("cp-k8s"), "{err}");
+    }
+}

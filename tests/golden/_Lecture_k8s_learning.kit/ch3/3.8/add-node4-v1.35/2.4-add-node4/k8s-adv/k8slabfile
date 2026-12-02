@@ -1,0 +1,50 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+## configuration variables ##
+# max number of worker nodes
+N = 4
+# each of components to install
+k8s_V = "1.35.1-1.1"  # Kubernetes
+ctrd_V = "1.6.28-1"  # Containerd
+controller_IP = "192.168.1.10"  # if ip have a issue, it changed.
+## /configuration variables ##
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+
+#====================#
+# Control-Plane Node #
+#====================#
+[[node]]
+name = "cp-k8s-{k8s_V[0..5]}"
+hostname = "cp-k8s"
+cpus = 2
+memory = 2048
+ip = "{controller_IP}"
+ssh_port = 60010
+provision = [
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_V[0..3]}", "{controller_IP}"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "CP"] },
+  { script = "controlplane_node.sh", args = ["{controller_IP}", "{k8s_V[0..5]}"] },
+  { script = "extra_k8s_pkgs.sh" },
+]
+
+#==============#
+# Worker Nodes #
+#==============#
+[[node]]
+count = "{N}"
+name = "w{i}-k8s-{k8s_V[0..5]}"
+hostname = "w{i}-k8s"
+cpus = 1
+memory = 1536
+ip = "192.168.1.10{i}"
+ssh_port = "6010{i}"
+provision = [
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_V[0..3]}", "{controller_IP}"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },
+  { script = "worker_nodes.sh", args = ["{controller_IP}"] },
+]

@@ -1,0 +1,26 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+docker_V = "5:26.1.3-1~ubuntu.24.04~noble"  # Docker
+ctrd_V = "2.2.2-1~ubuntu.24.04~noble"  # Containerd
+
+# arm64  > VMware Fusinon
+# x86-64 > VirtualBox (else condition)
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/Prometheus-ext-node(github_SysNet4Admin)"
+
+[[node]]
+name = "harbor"
+vm_name = "6.3.harbor(github_SysNet4Admin)"
+hostname = "harbor"
+cpus = 1
+memory = 2048
+ip = "192.168.1.63"
+ssh_port = 60063
+provision = [
+  { script = "harbor_config.sh", args = ["{docker_V}", "{ctrd_V}"] },
+]

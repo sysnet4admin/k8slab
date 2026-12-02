@@ -1,0 +1,79 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+## configuration variables ##
+# max number of control-plane nodes
+# CP: [vars]에 두지 않고 노드에 값을 직접 적었다
+# max number of worker nodes
+WK = 6
+# Kubespray manages k8s/containerd versions internally.
+# Reference: kubespray release-2.31 → k8s v1.35.x (default), containerd 2.x
+# See pre-kubespray.sh for the release tag pin.
+## /configuration variables ##
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/k8s-MtpCP-kubespray(github_SysNet4Admin)"
+
+#====================#
+# Control-Plane Node #
+#====================#
+[[node]]
+name = "cp11-k8s"
+vm_name = "cp11-k8s(github_SysNet4Admin)"
+hostname = "cp11-k8s"
+cpus = 4
+memory = 2048  #kubeadm requires 1700MB actual; 1800 gives only ~1581MB actual
+ip = "192.168.1.11"
+ssh_port = 60011
+provision = [
+  { copy = "auto_pass.sh", to = "auto_pass.sh" },
+  { script = "config.sh", args = ["3", "{WK}"] },
+  { script = "cp11-k8s-console.sh", args = ["1"] },
+  { script = "pre-kubespray.sh" },
+]
+
+[[node]]
+name = "cp12-k8s"
+vm_name = "cp12-k8s(github_SysNet4Admin)"
+hostname = "cp12-k8s"
+cpus = 4
+memory = 2048
+ip = "192.168.1.12"
+ssh_port = 60012
+provision = [
+  { copy = "auto_pass.sh", to = "auto_pass.sh" },
+  { script = "config.sh", args = ["3", "{WK}"] },
+]
+
+[[node]]
+name = "cp13-k8s"
+vm_name = "cp13-k8s(github_SysNet4Admin)"
+hostname = "cp13-k8s"
+cpus = 4
+memory = 2048
+ip = "192.168.1.13"
+ssh_port = 60013
+provision = [
+  { copy = "auto_pass.sh", to = "auto_pass.sh" },
+  { script = "config.sh", args = ["3", "{WK}"] },
+]
+
+#==============#
+# Worker Nodes #
+#==============#
+[[node]]
+count = "{WK}"
+name = "w10{i}-k8s"
+vm_name = "w10{i}-k8s(github_SysNet4Admin)"
+hostname = "w10{i}-k8s"
+cpus = 1
+memory = 1280  #kubespray requires 1024MB(ansible_memtotal_mb); 1152 gives only ~947MB actual
+ip = "192.168.1.10{i}"
+ssh_port = "6010{i}"
+provision = [
+  { copy = "auto_pass.sh", to = "auto_pass.sh" },
+  { script = "config.sh", args = ["3", "{WK}"] },
+]

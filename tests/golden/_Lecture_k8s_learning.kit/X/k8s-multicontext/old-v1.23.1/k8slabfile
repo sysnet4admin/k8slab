@@ -1,0 +1,136 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+## configuration variables ###
+########### name   m_ip w_ip #
+# cl_val: [vars]에 두지 않고 노드에 값을 직접 적었다
+# each of components to install
+k8s_V = "1.23.1-00"  # Kubernetes
+docker_V = "5:20.10.12~3-0~ubuntu-focal"  # Docker
+ctrd_V = "1.4.12-1"  # Containerd
+## /configuration variables ###
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_version = "0.5.1"
+group = "/cka-cluster(github_SysNet4Admin)"
+
+#=============#
+# master node #
+#=============#
+[[node]]
+name = "bk8s-m"
+vm_name = "bk8s-m(github_SysNet4Admin)"
+hostname = "bk8s-m"
+cpus = 2
+memory = 1758  # a little consumed more
+ip = "192.168.1.110"
+ssh_port = 60110
+provision = [
+  { script = "k8s_env_build.sh", args = ["bk8s", "110", "11", "2"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "master_node.sh", args = ["110", "bk8s"] },
+]
+
+#=============#
+# worker node #
+#=============#
+[[node]]
+name = "bk8s-w1"
+vm_name = "bk8s-w1(github_SysNet4Admin)"
+hostname = "bk8s-w1"
+cpus = 1
+memory = 1024
+ip = "192.168.1.111"
+ssh_port = 60111
+provision = [
+  { script = "k8s_env_build.sh", args = ["bk8s", "110", "11", "2"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "work_nodes.sh", args = ["110", "111"] },
+]
+
+[[node]]
+name = "bk8s-w2"
+vm_name = "bk8s-w2(github_SysNet4Admin)"
+hostname = "bk8s-w2"
+cpus = 1
+memory = 1024
+ip = "192.168.1.112"
+ssh_port = 60112
+provision = [
+  { script = "k8s_env_build.sh", args = ["bk8s", "110", "11", "2"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "work_nodes.sh", args = ["110", "112"] },
+]
+
+[[node]]
+name = "hk8s-m"
+vm_name = "hk8s-m(github_SysNet4Admin)"
+hostname = "hk8s-m"
+cpus = 2
+memory = 1758
+ip = "192.168.1.120"
+ssh_port = 60120
+provision = [
+  { script = "k8s_env_build.sh", args = ["hk8s", "120", "12", "1"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "master_node.sh", args = ["120", "hk8s"] },
+]
+
+[[node]]
+name = "hk8s-w1"
+vm_name = "hk8s-w1(github_SysNet4Admin)"
+hostname = "hk8s-w1"
+cpus = 1
+memory = 1024
+ip = "192.168.1.121"
+ssh_port = 60121
+provision = [
+  { script = "k8s_env_build.sh", args = ["hk8s", "120", "12", "1"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "work_nodes.sh", args = ["120", "121"] },
+]
+
+[[node]]
+name = "wk8s-m"
+vm_name = "wk8s-m(github_SysNet4Admin)"
+hostname = "wk8s-m"
+cpus = 2
+memory = 1758
+ip = "192.168.1.130"
+ssh_port = 60130
+provision = [
+  { script = "k8s_env_build.sh", args = ["wk8s", "130", "13", "1"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "master_node.sh", args = ["130", "wk8s"] },
+]
+
+[[node]]
+name = "wk8s-w1"
+vm_name = "wk8s-w1(github_SysNet4Admin)"
+hostname = "wk8s-w1"
+cpus = 1
+memory = 1024
+ip = "192.168.1.131"
+ssh_port = 60131
+provision = [
+  { script = "k8s_env_build.sh", args = ["wk8s", "130", "13", "1"] },
+  { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{docker_V}", "{ctrd_V}"] },
+  { script = "work_nodes.sh", args = ["130", "131"] },
+]
+
+#==============#
+# Console Node #
+#==============#
+[[node]]
+name = "10cka-con"
+vm_name = "10cka-con(github_SysNet4Admin)"
+hostname = "10cka-con"
+cpus = 1
+memory = 1024
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "console.sh", args = ["{k8s_V}", "110", "120", "130"] },
+]

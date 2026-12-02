@@ -1,0 +1,453 @@
+//! 시험에서 함께 사용하는 가짜 VBoxManage, 가짜 SSH 연결, 실습 폴더
+
+use crate::guest::{self, Remote};
+use crate::state::Provision;
+use crate::state::State;
+use crate::up::Env;
+use crate::vbox::{Output, Runner, Vbox};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// 가짜 VM: UUID, 상태, 포워딩 규칙(이름, 줄)
+#[derive(Clone)]
+pub(crate) struct FakeVm {
+    pub(crate) uuid: String,
+    pub(crate) state: String,
+    pub(crate) rules: Vec<(String, String)>,
+}
+
+/// VBoxManage 대신 사용하는 가짜 실행기. 포트 규칙을 더하고 지우는 것과 목록 출력을 실제처럼 다룬다
+#[derive(Default)]
+pub(crate) struct Fake {
+    pub(crate) log: RefCell<Vec<String>>,
+    pub(crate) vms: RefCell<HashMap<String, FakeVm>>,
+    /// VM 이름 → (스냅숏 이름, 만들 때의 상태)
+    pub(crate) snapshots: RefCell<HashMap<String, Vec<(String, String)>>>,
+    pub(crate) hostonlynets: RefCell<String>,
+    pub(crate) hostonlyifs: RefCell<String>,
+    pub(crate) bridged: RefCell<String>,
+    pub(crate) fail_clone: bool,
+    pub(crate) fail_ipconfig: bool,
+}
+
+impl Fake {
+    pub(crate) fn add_vm(&self, name: &str, state: &str, rules: &[(&str, &str)]) {
+        self.vms.borrow_mut().insert(
+            name.into(),
+            FakeVm {
+                uuid: format!("uuid-{name}"),
+                state: state.into(),
+                rules: rules
+                    .iter()
+                    .map(|(n, r)| (n.to_string(), r.to_string()))
+                    .collect(),
+            },
+        );
+    }
+    pub(crate) fn name_of(&self, id: &str) -> Option<String> {
+        self.vms
+            .borrow()
+            .iter()
+            .find(|(n, v)| *n == id || v.uuid == id)
+            .map(|(n, _)| n.clone())
+    }
+    pub(crate) fn has(&self, needle: &str) -> bool {
+        self.log.borrow().iter().any(|l| l.contains(needle))
+    }
+    pub(crate) fn rules(&self, name: &str) -> Vec<String> {
+        self.vms.borrow()[name]
+            .rules
+            .iter()
+            .map(|r| r.1.clone())
+            .collect()
+    }
+    pub(crate) fn set_state(&self, name: &str, state: &str) {
+        self.vms.borrow_mut().get_mut(name).unwrap().state = state.into();
+    }
+}
+
+pub(crate) fn ok(s: &str) -> Output {
+    Output {
+        ok: true,
+        stdout: s.into(),
+        stderr: String::new(),
+    }
+}
+
+pub(crate) fn fail(s: &str) -> Output {
+    Output {
+        ok: false,
+        stdout: String::new(),
+        stderr: s.into(),
+    }
+}
+
+impl Runner for &Fake {
+    fn run(&self, args: &[String]) -> Result<Output, String> {
+        self.log.borrow_mut().push(args.join(" "));
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(match a.as_slice() {
+            ["--version"] => ok("7.2.8r170730\n"),
+            ["list", "runningvms"] => ok(&self
+                .vms
+                .borrow()
+                .iter()
+                .filter(|(_, v)| v.state == "running")
+                .map(|(n, v)| format!("\"{n}\" {{{}}}\n", v.uuid))
+                .collect::<String>()),
+            ["list", "hostonlynets"] => ok(&self.hostonlynets.borrow()),
+            ["list", "hostonlyifs"] => ok(&self.hostonlyifs.borrow()),
+            ["list", "bridgedifs"] => ok(&self.bridged.borrow()),
+            ["showvminfo", id, ..] => match self.name_of(id) {
+                Some(n) => {
+                    let v = self.vms.borrow()[&n].clone();
+                    // VM 파일에 접근하지 못하면 이름과 UUID만 나온다
+                    if v.state == "inaccessible" {
+                        return Ok(ok(&format!(
+                            "name=\"<inaccessible>\"\nUUID=\"{}\"\n",
+                            v.uuid
+                        )));
+                    }
+                    let mut s = format!(
+                        "name=\"{n}\"\nUUID=\"{}\"\nVMState=\"{}\"\n",
+                        v.uuid, v.state
+                    );
+                    for (k, (_, r)) in v.rules.iter().enumerate() {
+                        s += &format!("Forwarding({k})=\"{r}\"\n");
+                    }
+                    ok(&s)
+                }
+                None => fail(&format!(
+                    "VBoxManage: error: Could not find a registered machine named '{id}'"
+                )),
+            },
+            ["import", _, "--vsys", "0", "--vmname", name, ..] => {
+                self.add_vm(name, "poweroff", &[]);
+                ok("")
+            }
+            ["snapshot", id, "list", ..] => {
+                let n = self.name_of(id).unwrap_or(id.to_string());
+                let snaps = self.snapshots.borrow().get(&n).cloned().unwrap_or_default();
+                if snaps.is_empty() {
+                    fail("This machine does not have any snapshots")
+                } else {
+                    ok(&snaps
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (s, _))| match i {
+                            0 => format!("SnapshotName=\"{s}\"\n"),
+                            _ => format!("SnapshotName-{i}=\"{s}\"\n"),
+                        })
+                        .collect::<String>())
+                }
+            }
+            ["snapshot", id, "take", snap] => {
+                let n = self.name_of(id).unwrap_or(id.to_string());
+                let state = self
+                    .vms
+                    .borrow()
+                    .get(&n)
+                    .map(|v| v.state.clone())
+                    .unwrap_or_default();
+                self.snapshots
+                    .borrow_mut()
+                    .entry(n)
+                    .or_default()
+                    .push((snap.to_string(), state));
+                ok("")
+            }
+            ["snapshot", id, "delete", snap] => {
+                let n = self.name_of(id).unwrap();
+                self.snapshots
+                    .borrow_mut()
+                    .entry(n)
+                    .or_default()
+                    .retain(|(s, _)| s != snap);
+                ok("")
+            }
+            ["snapshot", id, "restore", snap] => {
+                let n = self.name_of(id).unwrap();
+                let st = self.vms.borrow()[&n].state.clone();
+                if matches!(st.as_str(), "running" | "paused" | "gurumeditation") {
+                    return Ok(fail(&format!(
+                        "VBoxManage: error: Cannot delete the current state of the running machine (machine state: {st})"
+                    )));
+                }
+                let taken = self.snapshots.borrow()[&n]
+                    .iter()
+                    .find(|(s, _)| s == snap)
+                    .map(|(_, st)| st.clone())
+                    .unwrap();
+                // 실행 중에 만든 스냅숏은 저장됨 상태로 돌아온다
+                let st = if taken == "running" {
+                    "saved"
+                } else {
+                    "poweroff"
+                };
+                self.set_state(&n, st);
+                ok("")
+            }
+            ["controlvm", id, "poweroff"] => {
+                let n = self.name_of(id).unwrap();
+                let st = self.vms.borrow()[&n].state.clone();
+                if !matches!(st.as_str(), "running" | "paused" | "gurumeditation") {
+                    return Ok(fail(&format!(
+                        "VBoxManage: error: Machine '{n}' is not currently running"
+                    )));
+                }
+                self.set_state(&n, "poweroff");
+                ok("")
+            }
+            ["discardstate", id] => {
+                let n = self.name_of(id).unwrap();
+                let st = self.vms.borrow()[&n].state.clone();
+                if !matches!(st.as_str(), "saved" | "aborted-saved") {
+                    return Ok(fail("VBoxManage: error: Machine is not in the saved state"));
+                }
+                self.set_state(&n, "poweroff");
+                ok("")
+            }
+            ["unregistervm", id, "--delete"] => {
+                if let Some(n) = self.name_of(id) {
+                    self.vms.borrow_mut().remove(&n);
+                }
+                ok("")
+            }
+            ["clonevm", .., "--name", name, "--uuid", _, "--register"] => {
+                if self.fail_clone {
+                    return Ok(fail("VBoxManage: error: clone failed"));
+                }
+                // amd64 box처럼 기본 규칙 ssh(2222)가 따라온다
+                self.add_vm(name, "poweroff", &[("ssh", "ssh,tcp,,2222,,22")]);
+                ok("")
+            }
+            ["modifyvm", id, "--natpf1", "delete", rule] => {
+                let n = self.name_of(id).unwrap();
+                self.vms
+                    .borrow_mut()
+                    .get_mut(&n)
+                    .unwrap()
+                    .rules
+                    .retain(|r| r.0 != *rule);
+                ok("")
+            }
+            ["modifyvm", id, "--natpf1", rule] => {
+                let n = self.name_of(id).unwrap();
+                let mut vms = self.vms.borrow_mut();
+                let v = vms.get_mut(&n).unwrap();
+                let name = rule.split(',').next().unwrap().to_string();
+                if v.rules.iter().any(|r| r.0 == name) {
+                    return Ok(fail(
+                        "VBoxManage: error: A NAT rule of this name already exists",
+                    ));
+                }
+                v.rules.push((name, rule.to_string()));
+                ok("")
+            }
+            ["startvm", id, ..] => {
+                let n = self.name_of(id).unwrap();
+                self.set_state(&n, "running");
+                ok("VM \"x\" has been successfully started.\n")
+            }
+            ["controlvm", id, "resume"] => {
+                let n = self.name_of(id).unwrap();
+                self.set_state(&n, "running");
+                ok("")
+            }
+            ["hostonlyif", "create"] => ok(
+                "Interface 'VirtualBox Host-Only Ethernet Adapter #2' was successfully created\n",
+            ),
+            ["hostonlyif", "ipconfig", ..] if self.fail_ipconfig => {
+                fail("VBoxManage: error: access denied")
+            }
+            _ => ok(""),
+        })
+    }
+}
+
+pub(crate) const LAB: &str = r#"
+[vars]
+N = 2
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+group = "/k8s-lab"
+[[node]]
+name = "cp-k8s"
+vm_name = "cp-k8s(lab)"
+cpus = 2
+memory = 2048
+ip = "192.168.1.10"
+ssh_port = 60010
+[[node]]
+count = "{N}"
+name = "w{i}-k8s"
+vm_name = "w{i}-k8s(lab)"
+ip = "192.168.1.10{i}"
+ssh_port = "6010{i}"
+"#;
+
+/// box 캐시와 실습 폴더를 임시 폴더에 만든다
+pub(crate) fn setup(name: &str) -> (PathBuf, PathBuf) {
+    let base = std::env::temp_dir().join(format!("k8slab-up-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let roots = base.join("boxes");
+    let d = roots.join("sysnet4admin-VAGRANTSLASH-Ubuntu-k8s/1.0.0/arm64/virtualbox");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("box.ovf"), "").unwrap();
+    std::fs::write(
+        d.join("Vagrantfile"),
+        "config.vm.base_mac = \"08002726B90E\"\n",
+    )
+    .unwrap();
+    let labdir = base.join("lab");
+    std::fs::create_dir_all(&labdir).unwrap();
+    (roots, labdir)
+}
+
+pub(crate) fn env<'a>(
+    fake: &'a Fake,
+    roots: PathBuf,
+    busy: &'static [u16],
+    host_only_net: bool,
+) -> (Env<&'a Fake>, Rc<RefCell<Vec<u16>>>) {
+    env_with(fake, roots, busy, host_only_net, &GuestLog::default())
+}
+
+pub(crate) fn env_with<'a>(
+    fake: &'a Fake,
+    roots: PathBuf,
+    busy: &'static [u16],
+    host_only_net: bool,
+    guest: &GuestLog,
+) -> (Env<&'a Fake>, Rc<RefCell<Vec<u16>>>) {
+    let waited = Rc::new(RefCell::new(Vec::new()));
+    let w = waited.clone();
+    let (g, printed) = (guest.clone(), guest.printed.clone());
+    (
+        Env {
+            vbox: Vbox { runner: fake },
+            box_roots: vec![roots],
+            arch: "arm64",
+            host_only_net,
+            port_busy: Box::new(move |p| busy.contains(&p)),
+            wait_ssh: Box::new(move |p, _, alive| {
+                assert!(alive(), "SSH를 기다릴 때는 VM이 실행 중이어야 한다");
+                w.borrow_mut().push(p);
+                Ok(())
+            }),
+            connect: Box::new(move |port| {
+                Ok(Box::new(FakeRemote {
+                    port,
+                    log: g.clone(),
+                }) as Box<dyn Remote>)
+            }),
+            print: Box::new(move |l| printed.borrow_mut().push(l.to_string())),
+            now: Box::new(|| 1700000000),
+            graceful_halt: Duration::ZERO,
+            confirm: Box::new(|_| Ok(true)),
+            new_uuid: Box::new(|name| format!("uuid-{name}")),
+        },
+        waited,
+    )
+}
+
+/// 게스트로 보낸 것(포트, 명령과 표준 입력)과 보여 준 출력
+#[derive(Clone, Default)]
+pub(crate) struct GuestLog {
+    pub(crate) sent: Rc<RefCell<Vec<(u16, String)>>>,
+    pub(crate) printed: Rc<RefCell<Vec<String>>>,
+    /// 표준 입력에 이 글자가 들어 있는 명령은 종료 코드 2로 실패한다
+    pub(crate) fail: Rc<RefCell<Option<&'static str>>>,
+}
+
+impl GuestLog {
+    pub(crate) fn count(&self, needle: &str) -> usize {
+        self.sent
+            .borrow()
+            .iter()
+            .filter(|(_, t)| t.contains(needle))
+            .count()
+    }
+    pub(crate) fn clear(&self) {
+        self.sent.borrow_mut().clear();
+    }
+}
+
+pub(crate) struct FakeRemote {
+    pub(crate) port: u16,
+    pub(crate) log: GuestLog,
+}
+
+impl Remote for FakeRemote {
+    fn exec(
+        &mut self,
+        command: &str,
+        stdin: &[u8],
+        out: &mut dyn FnMut(guest::Stream, &[u8]),
+    ) -> Result<u32, String> {
+        let text = format!("{command}\n{}", String::from_utf8_lossy(stdin));
+        self.log.sent.borrow_mut().push((self.port, text.clone()));
+        let reply = |out: &mut dyn FnMut(guest::Stream, &[u8]), s: &str| {
+            out(
+                guest::Stream::Out,
+                format!("{}{s}", guest::MARKER).as_bytes(),
+            )
+        };
+        if text.contains("hostname -f") {
+            return Ok(1);
+        }
+        if let Some(k) = *self.log.fail.borrow() {
+            if text.contains(k) {
+                reply(out, "boom\n");
+                return Ok(2);
+            }
+        }
+        // 경로를 펼치는 요청에는 그 경로를 그대로 돌려준다
+        if let Some(rest) = text.split("echo; printf ").nth(1) {
+            let path = rest.lines().next().unwrap_or_default().to_string();
+            reply(out, &format!("\n{path}"));
+            return Ok(0);
+        }
+        reply(out, "ok\n");
+        Ok(0)
+    }
+}
+
+pub(crate) const PROV_LAB: &str = r#"
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+[[node]]
+name = "cp"
+vm_name = "cp(prov)"
+hostname = "cp-k8s"
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "a.sh", args = ["1.35.0"], env = { PATH = "$PATH:/usr/local/bin" } },
+  { inline = "echo inline" },
+  { copy = "c.txt", to = "c.txt" },
+]
+[[node]]
+name = "w1"
+vm_name = "w1(prov)"
+hostname = "w1-k8s"
+ip = "192.168.1.101"
+ssh_port = 60101
+provision = [{ script = "w.sh" }]
+"#;
+
+/// PROV_LAB과 스크립트 파일을 둔 실습 폴더
+pub(crate) fn setup_prov(name: &str) -> (PathBuf, PathBuf) {
+    let (roots, dir) = setup(name);
+    std::fs::write(dir.join("a.sh"), "echo a\r\n").unwrap();
+    std::fs::write(dir.join("w.sh"), "echo w\n").unwrap();
+    std::fs::write(dir.join("c.txt"), "raw\r\n").unwrap();
+    (roots, dir)
+}
+
+pub(crate) fn provision_of(dir: &Path, node: &str) -> Provision {
+    State::load(dir).unwrap().nodes[node].provision
+}

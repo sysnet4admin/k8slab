@@ -1,0 +1,103 @@
+# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽는다.
+# Vagrantfile에서 만들었다(k8slab convert). [vars]의 값을 바꾸면 노드 설정이 따라 바뀐다.
+
+[vars]
+## configuration variables ##
+# max number of worker nodes (w1~w3 + aggregator w4)
+# N: [vars]에 두지 않고 노드에 값을 직접 적었다
+# each of components to install (must match the running cluster)
+k8s_V = "1.36.1-1.1"  # Kubernetes
+ctrd_V = "2.2.3-1~ubuntu.24.04~noble"  # Containerd
+## /configuration variables ##
+
+# 7.5.3 정제(aggregator) 확장 구성: 기본 클러스터(7.1.1)의 cp/w1~w3에 정제 전용
+# 워커 w4-k8s(4코어/16GB)를 더한 형태다. 이미 기동 중인 클러스터에는 호스트에서
+# `vagrant up w4-k8s-1.36.1` 로 w4만 추가 기동해 무중단 조인한다(조인 토큰 ttl 0).
+# cp/w1~w3 정의는 7.1.1과 같은 VM 이름을 쓰므로 기존 클러스터가 떠 있는 동안
+# 인자 없는 `vagrant up` 은 이름 충돌로 실패한다 — w4 단독 기동 용도로만 쓴다.
+# 디렉터리명(add-node4)이 나타내는 대로, 이 프로젝트는 오직 4번째 노드를
+# 추가하는 용도이며 정제 모델 배포(kubectl)는 여기서 다루지 않는다 —
+# w4가 클러스터에 조인된 뒤 cp-k8s 안에서 7.5.3/install_aggregator_model.sh로 진행한다.
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/Book-k8s-ludus-U{k8s_V[0..5]}-ctrd-{ctrd_V[0..2]}(github_SysNet4Admin)"
+
+#====================#
+# Control-Plane Node #
+#====================#
+[[node]]
+name = "cp-k8s-{k8s_V[0..5]}"
+vm_name = "cp-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
+hostname = "cp-k8s"
+cpus = 2
+memory = 2560
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "../../7.1.1/k8s_env_build.sh", args = ["4", "{k8s_V[0..3]}"] },
+  { script = "../../7.1.1/k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "CP"] },
+  { script = "../../7.1.1/controlplane_node.sh", args = ["{k8s_V[0..5]}"] },
+  { script = "../../7.1.1/extra_k8s_pkgs.sh" },
+]
+
+#==============#
+# Worker Nodes #
+#==============#
+[[node]]
+name = "w1-k8s-{k8s_V[0..5]}"
+vm_name = "w1-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
+hostname = "w1-k8s"
+cpus = 2
+memory = 3584
+ip = "192.168.1.101"
+ssh_port = 60101
+provision = [
+  { script = "../../7.1.1/k8s_env_build.sh", args = ["4", "{k8s_V[0..3]}"] },
+  { script = "../../7.1.1/k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },
+  { script = "../../7.1.1/worker_nodes.sh" },
+]
+
+[[node]]
+name = "w2-k8s-{k8s_V[0..5]}"
+vm_name = "w2-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
+hostname = "w2-k8s"
+cpus = 2
+memory = 3584
+ip = "192.168.1.102"
+ssh_port = 60102
+provision = [
+  { script = "../../7.1.1/k8s_env_build.sh", args = ["4", "{k8s_V[0..3]}"] },
+  { script = "../../7.1.1/k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },
+  { script = "../../7.1.1/worker_nodes.sh" },
+]
+
+[[node]]
+name = "w3-k8s-{k8s_V[0..5]}"
+vm_name = "w3-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
+hostname = "w3-k8s"
+cpus = 2
+memory = 3584
+ip = "192.168.1.103"
+ssh_port = 60103
+provision = [
+  { script = "../../7.1.1/k8s_env_build.sh", args = ["4", "{k8s_V[0..3]}"] },
+  { script = "../../7.1.1/k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },
+  { script = "../../7.1.1/worker_nodes.sh" },
+]
+
+[[node]]
+name = "w4-k8s-{k8s_V[0..5]}"
+vm_name = "w4-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
+hostname = "w4-k8s"
+cpus = 4
+memory = 16384
+ip = "192.168.1.104"
+ssh_port = 60104
+provision = [
+  { inline = "lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv || true" },
+  { script = "../../7.1.1/k8s_env_build.sh", args = ["4", "{k8s_V[0..3]}"] },
+  { script = "../../7.1.1/k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },
+  { script = "../../7.1.1/worker_nodes.sh" },
+]

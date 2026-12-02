@@ -1,0 +1,22 @@
+[package]
+name = "k8slab"
+version = "0.1.0"
+edition = "2021"
+description = "Vagrantfile을 읽어 VirtualBox에 쿠버네티스 실습 환경을 만든다(베이그런트 없이)"
+license = "MIT"
+repository = "https://github.com/sysnet4admin/k8slab"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+flate2 = "1.1.11"
+russh = { version = "0.65.4", default-features = false, features = ["ring"] }
+serde_json = "1"
+sha2 = "0.11.3"
+tar = { version = "0.4.46", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "time", "io-util", "macros"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier", "socks-proxy"] }
+
+[profile.release]
+strip = true
+lto = true

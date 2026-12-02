@@ -1,0 +1,577 @@
+//! `VBoxManage` 실행과 출력 읽기. 실행은 `Runner`를 거치므로 시험에서는 가짜 실행기로 바꾼다.
+//!
+//! 베이그런트처럼 `LANG=C`로 실행해 영어 출력을 읽고 잠금 오류는 잠시 뒤 다시 실행한다(`driver/base.rb`).
+
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+/// 명령 1번의 결과
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// `VBoxManage` 인자를 받아 실행한다
+pub trait Runner {
+    fn run(&self, args: &[String]) -> Result<Output, String>;
+}
+
+/// 실제 `VBoxManage`
+pub struct VBoxManage {
+    path: PathBuf,
+}
+
+impl VBoxManage {
+    /// `VBoxManage`를 찾는다. Windows는 설치 프로그램이 남기는 `VBOX_MSI_INSTALL_PATH`를 먼저 본다
+    pub fn find() -> Result<Self, String> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if cfg!(windows) {
+            if let Some(dir) = std::env::var_os("VBOX_MSI_INSTALL_PATH") {
+                candidates.push(PathBuf::from(dir).join("VBoxManage.exe"));
+            }
+            candidates.push(PathBuf::from(
+                r"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe",
+            ));
+        } else {
+            candidates.push(PathBuf::from("/usr/local/bin/VBoxManage"));
+            candidates.push(PathBuf::from(
+                "/Applications/VirtualBox.app/Contents/MacOS/VBoxManage",
+            ));
+        }
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return Ok(VBoxManage { path: found });
+        }
+        let exe = if cfg!(windows) {
+            "VBoxManage.exe"
+        } else {
+            "VBoxManage"
+        };
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+            .map(|d| d.join(exe))
+            .find(|p| p.is_file())
+            .map(|path| VBoxManage { path })
+            .ok_or_else(|| "VBoxManage를 찾지 못했다. VirtualBox를 설치한다".into())
+    }
+}
+
+impl Runner for VBoxManage {
+    fn run(&self, args: &[String]) -> Result<Output, String> {
+        let mut last = Output::default();
+        for attempt in 0..3 {
+            let out = Command::new(&self.path)
+                .args(args)
+                .env("LANG", "C")
+                .env("LC_ALL", "C")
+                .output()
+                .map_err(|e| format!("VBoxManage 실행 실패: {e}"))?;
+            last = Output {
+                ok: out.status.success(),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            };
+            // 다른 프로세스가 VM을 잠시 잡고 있으면 실패한다. 잠시 뒤 다시 실행한다
+            let locked = last.stderr.contains("is already locked")
+                || last.stderr.contains("VBOX_E_INVALID_OBJECT_STATE");
+            if last.ok || !locked || attempt == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        Ok(last)
+    }
+}
+
+/// VM의 상태
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VmState {
+    Running,
+    PowerOff,
+    Saved,
+    Paused,
+    Aborted,
+    Other(String),
+}
+
+impl VmState {
+    /// VirtualBox의 `VMState` 값. 베이그런트 `status`의 짧은 설명과 같다
+    pub fn as_str(&self) -> &str {
+        match self {
+            VmState::Running => "running",
+            VmState::PowerOff => "poweroff",
+            VmState::Saved => "saved",
+            VmState::Paused => "paused",
+            VmState::Aborted => "aborted",
+            VmState::Other(s) => s,
+        }
+    }
+}
+
+/// NAT 포트 포워딩 규칙 1개
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forward {
+    pub name: String,
+    pub host_ip: String,
+    pub host_port: u16,
+    pub guest_port: u16,
+}
+
+/// `showvminfo --machinereadable`에서 필요한 값
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VmInfo {
+    pub name: String,
+    pub uuid: String,
+    pub state: VmState,
+    pub forwards: Vec<Forward>,
+}
+
+/// 호스트 전용 네트워크(macOS `hostonlynet`) 또는 어댑터(Windows `hostonlyif`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostOnly {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+}
+
+/// 호스트의 실제 네트워크(`list bridgedifs`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bridged {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub up: bool,
+}
+
+/// `VBoxManage`를 부르는 작업 묶음
+pub struct Vbox<R: Runner> {
+    pub runner: R,
+}
+
+impl<R: Runner> Vbox<R> {
+    fn run(&self, args: &[&str]) -> Result<Output, String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        self.runner.run(&args)
+    }
+
+    /// 실패하면 표준 오류를 담아 오류로 돌려준다
+    fn must(&self, args: &[&str]) -> Result<String, String> {
+        let out = self.run(args)?;
+        // 베이그런트처럼 종료 코드가 0이어도 오류를 출력했으면 실패로 본다
+        if out.ok && !out.stderr.contains("VBoxManage: error:") {
+            Ok(out.stdout)
+        } else {
+            Err(format!(
+                "VBoxManage {} 실패: {}",
+                args.join(" "),
+                out.stderr.trim()
+            ))
+        }
+    }
+
+    /// (주, 부) 버전
+    pub fn version(&self) -> Result<(u32, u32), String> {
+        parse_version(&self.must(&["--version"])?)
+    }
+
+    pub fn running_vms(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(parse_vm_list(&self.must(&["list", "runningvms"])?))
+    }
+
+    /// 이름이나 UUID로 VM을 찾는다. 없으면 None
+    pub fn info(&self, id: &str) -> Result<Option<VmInfo>, String> {
+        let out = self.run(&["showvminfo", id, "--machinereadable"])?;
+        if !out.ok {
+            if out.stderr.contains("Could not find a registered machine") {
+                return Ok(None);
+            }
+            return Err(format!(
+                "VBoxManage showvminfo {id} 실패: {}",
+                out.stderr.trim()
+            ));
+        }
+        parse_vm_info(&out.stdout).map(Some)
+    }
+
+    pub fn host_only_nets(&self) -> Result<Vec<HostOnly>, String> {
+        Ok(parse_host_only(
+            &self.must(&["list", "hostonlynets"])?,
+            "LowerIP",
+        ))
+    }
+
+    pub fn host_only_ifs(&self) -> Result<Vec<HostOnly>, String> {
+        Ok(parse_host_only(
+            &self.must(&["list", "hostonlyifs"])?,
+            "IPAddress",
+        ))
+    }
+
+    pub fn bridged(&self) -> Result<Vec<Bridged>, String> {
+        Ok(parse_bridged(&self.must(&["list", "bridgedifs"])?))
+    }
+
+    /// macOS: 호스트 전용 네트워크를 만든다. 베이그런트처럼 하한과 상한을 대역의 첫 주소로 준다(`driver/version_7_0.rb`)
+    pub fn create_host_only_net(&self, name: &str, network: Ipv4Addr) -> Result<(), String> {
+        let net = network.to_string();
+        self.must(&[
+            "hostonlynet",
+            "add",
+            "--name",
+            name,
+            "--netmask",
+            "255.255.255.0",
+            "--lower-ip",
+            &net,
+            "--upper-ip",
+            &net,
+            "--enable",
+        ])
+        .map(|_| ())
+    }
+
+    /// Windows: 호스트 전용 어댑터를 만들고 대역의 `.1`을 준다. 만든 어댑터 이름을 돌려준다
+    pub fn create_host_only_if(&self, host_ip: Ipv4Addr) -> Result<String, String> {
+        let out = self.must(&["hostonlyif", "create"])?;
+        let name = out
+            .split('\'')
+            .nth(1)
+            .filter(|_| out.contains("successfully created"))
+            .ok_or_else(|| {
+                format!(
+                    "만든 호스트 전용 어댑터의 이름을 읽지 못했다: {}",
+                    out.trim()
+                )
+            })?
+            .to_string();
+        let ip = host_ip.to_string();
+        let set = self.must(&[
+            "hostonlyif",
+            "ipconfig",
+            &name,
+            "--ip",
+            &ip,
+            "--netmask",
+            "255.255.255.0",
+        ]);
+        // IP를 주지 못한 어댑터는 다음 실행에서 찾지 못해 계속 쌓이므로 지운다
+        if let Err(e) = set {
+            let _ = self.run(&["hostonlyif", "remove", &name]);
+            return Err(e);
+        }
+        Ok(name)
+    }
+
+    pub fn import(&self, ovf: &str, name: &str, group: &str) -> Result<(), String> {
+        self.must(&[
+            "import", ovf, "--vsys", "0", "--vmname", name, "--group", group,
+        ])
+        .map(|_| ())
+    }
+
+    pub fn has_snapshot(&self, vm: &str, snapshot: &str) -> Result<bool, String> {
+        Ok(self.snapshots(vm)?.iter().any(|s| s == snapshot))
+    }
+
+    /// 스냅숏 이름(이름순). 스냅숏이 없으면 VBoxManage가 실패하므로 빈 목록이다(`driver/version_5_0.rb`의 `list_snapshots`)
+    pub fn snapshots(&self, vm: &str) -> Result<Vec<String>, String> {
+        let out = self.run(&["snapshot", vm, "list", "--machinereadable"])?;
+        if !out.ok {
+            return Ok(Vec::new());
+        }
+        let mut names: Vec<String> = out
+            .stdout
+            .lines()
+            .filter(|l| l.starts_with("SnapshotName"))
+            .filter_map(|l| {
+                l.split_once('=')
+                    .map(|(_, v)| v.trim().trim_matches('"').to_string())
+            })
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn delete_snapshot(&self, vm: &str, snapshot: &str) -> Result<(), String> {
+        self.must(&["snapshot", vm, "delete", snapshot]).map(|_| ())
+    }
+
+    /// VM이 꺼져 있어야 한다
+    pub fn restore_snapshot(&self, vm: &str, snapshot: &str) -> Result<(), String> {
+        self.must(&["snapshot", vm, "restore", snapshot])
+            .map(|_| ())
+    }
+
+    /// 전원을 바로 끊는다(베이그런트 ForcedHalt)
+    pub fn poweroff(&self, vm: &str) -> Result<(), String> {
+        self.must(&["controlvm", vm, "poweroff"]).map(|_| ())
+    }
+
+    /// 저장된 상태를 버린다(베이그런트 DiscardState)
+    pub fn discard_state(&self, vm: &str) -> Result<(), String> {
+        self.must(&["discardstate", vm]).map(|_| ())
+    }
+
+    pub fn take_snapshot(&self, vm: &str, snapshot: &str) -> Result<(), String> {
+        self.must(&["snapshot", vm, "take", snapshot]).map(|_| ())
+    }
+
+    /// 기본 VM의 스냅숏에서 연결 복제한다. UUID는 미리 정해 상태에 적어 둔 값이다(복제 뒤 중단돼도 그 VM을 찾는다).
+    /// MAC은 VirtualBox가 새로 만든다(NIC1은 만든 뒤 box 값으로 맞춘다)
+    pub fn clone_linked(
+        &self,
+        base: &str,
+        snapshot: &str,
+        name: &str,
+        uuid: &str,
+    ) -> Result<(), String> {
+        self.must(&[
+            "clonevm",
+            base,
+            "--snapshot",
+            snapshot,
+            "--options",
+            "link",
+            "--name",
+            name,
+            "--uuid",
+            uuid,
+            "--register",
+        ])
+        .map(|_| ())
+    }
+
+    pub fn modify(&self, vm: &str, args: &[String]) -> Result<(), String> {
+        let mut all = vec!["modifyvm", vm];
+        all.extend(args.iter().map(String::as_str));
+        self.must(&all).map(|_| ())
+    }
+
+    /// 부팅한다. 종료 코드가 1이어도 출력에 성공이 있으면 성공이다(`driver/version_5_0.rb`)
+    pub fn start(&self, vm: &str) -> Result<(), String> {
+        let out = self.run(&["startvm", vm, "--type", "headless"])?;
+        if out.ok || out.stdout.contains("successfully started") {
+            Ok(())
+        } else {
+            Err(format!(
+                "VBoxManage startvm {vm} 실패: {}",
+                out.stderr.trim()
+            ))
+        }
+    }
+
+    pub fn resume(&self, vm: &str) -> Result<(), String> {
+        self.must(&["controlvm", vm, "resume"]).map(|_| ())
+    }
+
+    /// VM과 디스크를 지운다(`destroy`, 만드는 도중 실패했을 때)
+    pub fn delete(&self, vm: &str) -> Result<(), String> {
+        self.must(&["unregistervm", vm, "--delete"]).map(|_| ())
+    }
+}
+
+fn parse_version(s: &str) -> Result<(u32, u32), String> {
+    let mut parts = s.trim().split(['.', 'r', '_']);
+    let n = |p: Option<&str>| p.and_then(|x| x.parse::<u32>().ok());
+    match (n(parts.next()), n(parts.next())) {
+        (Some(a), Some(b)) => Ok((a, b)),
+        _ => Err(format!("VirtualBox 버전을 읽지 못했다: {:?}", s.trim())),
+    }
+}
+
+/// `"이름" {UUID}` 줄들
+fn parse_vm_list(s: &str) -> Vec<(String, String)> {
+    s.lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            let (name, rest) = l.strip_prefix('"')?.rsplit_once("\" {")?;
+            Some((name.to_string(), rest.strip_suffix('}')?.to_string()))
+        })
+        .collect()
+}
+
+/// `키="값"` 줄들. 따옴표가 없는 값도 받는다
+fn machine_readable(s: &str) -> HashMap<String, String> {
+    s.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let k = k.trim().trim_matches('"').to_string();
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or(v);
+            Some((k, v.to_string()))
+        })
+        .collect()
+}
+
+fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
+    let m = machine_readable(s);
+    let get = |k: &str| {
+        m.get(k).cloned().ok_or(format!(
+            "showvminfo에 {k}가 없다(VirtualBox가 VM 파일에 접근하지 못하는 상태일 수 있다)"
+        ))
+    };
+    // VM 파일에 접근하지 못하면 이름과 UUID만 나온다(베이그런트 `read_state`의 :inaccessible)
+    if m.get("name").map(String::as_str) == Some("<inaccessible>") {
+        return Ok(VmInfo {
+            name: "<inaccessible>".into(),
+            uuid: get("UUID")?,
+            state: VmState::Other("inaccessible".into()),
+            forwards: Vec::new(),
+        });
+    }
+    let state = match get("VMState")?.as_str() {
+        "running" => VmState::Running,
+        "poweroff" => VmState::PowerOff,
+        "saved" => VmState::Saved,
+        "paused" => VmState::Paused,
+        "aborted" => VmState::Aborted,
+        other => VmState::Other(other.to_string()),
+    };
+    // NIC1의 규칙: Forwarding(0)="ssh,tcp,,60010,,22"
+    let mut forwards = Vec::new();
+    let mut keys: Vec<_> = m.keys().filter(|k| k.starts_with("Forwarding(")).collect();
+    keys.sort();
+    for k in keys {
+        let f: Vec<&str> = m[k].split(',').collect();
+        if let [name, _proto, host_ip, host_port, _guest_ip, guest_port] = f.as_slice() {
+            forwards.push(Forward {
+                name: name.to_string(),
+                host_ip: host_ip.to_string(),
+                host_port: host_port.parse().unwrap_or(0),
+                guest_port: guest_port.parse().unwrap_or(0),
+            });
+        }
+    }
+    Ok(VmInfo {
+        name: get("name")?,
+        uuid: get("UUID")?,
+        state,
+        forwards,
+    })
+}
+
+/// `키: 값` 항목들. 항목은 `Name:` 줄에서 시작한다. 항목 안에도 빈 줄이 있으므로(VirtualBox 7.2의 `list hostonlynets`는
+/// `GUID:` 뒤에 빈 줄을 넣는다) 빈 줄로 나누지 않는다. 값에는 공백과 `:`가 들어갈 수 있다
+fn blocks(s: &str) -> Vec<HashMap<String, String>> {
+    let mut out: Vec<HashMap<String, String>> = Vec::new();
+    for l in s.lines() {
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let k = k.trim();
+        if k == "Name" || out.is_empty() {
+            out.push(HashMap::new());
+        }
+        if let Some(cur) = out.last_mut() {
+            cur.insert(k.to_string(), v.trim().to_string());
+        }
+    }
+    out
+}
+
+fn ipv4(m: &HashMap<String, String>, k: &str) -> Option<Ipv4Addr> {
+    m.get(k)?.parse().ok()
+}
+
+fn parse_host_only(s: &str, ip_key: &str) -> Vec<HostOnly> {
+    blocks(s)
+        .into_iter()
+        .filter_map(|b| {
+            Some(HostOnly {
+                name: b.get("Name")?.clone(),
+                ip: ipv4(&b, ip_key)?,
+                mask: ipv4(&b, "NetworkMask")?,
+            })
+        })
+        .collect()
+}
+
+fn parse_bridged(s: &str) -> Vec<Bridged> {
+    blocks(s)
+        .into_iter()
+        .filter_map(|b| {
+            Some(Bridged {
+                name: b.get("Name")?.clone(),
+                ip: ipv4(&b, "IPAddress")?,
+                mask: ipv4(&b, "NetworkMask")?,
+                up: b.get("Status").map(|x| x != "Down").unwrap_or(true),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_an_inaccessible_vm() {
+        let i = parse_vm_info("name=\"<inaccessible>\"\nUUID=\"u-9\"\n").unwrap();
+        assert_eq!((i.uuid.as_str(), i.state.as_str()), ("u-9", "inaccessible"));
+    }
+
+    #[test]
+    fn reads_version_and_lists() {
+        assert_eq!(parse_version("7.2.8r170730\n").unwrap(), (7, 2));
+        assert_eq!(parse_version("7.1.10_Ubuntur169112").unwrap(), (7, 1));
+        let l = parse_vm_list("\"cp-k8s-1.35.0(github_SysNet4Admin)\" {3f1c-aa}\n\"w1\" {44}\n");
+        assert_eq!(
+            l[0],
+            (
+                "cp-k8s-1.35.0(github_SysNet4Admin)".into(),
+                "3f1c-aa".into()
+            )
+        );
+        assert_eq!(l.len(), 2);
+    }
+
+    #[test]
+    fn reads_vm_info() {
+        let s = "name=\"cp-k8s(x)\"\ngroups=\"/g\"\nUUID=\"u-1\"\nVMState=\"poweroff\"\n\
+                 Forwarding(0)=\"ssh,tcp,,60010,,22\"\nForwarding(1)=\"web,tcp,127.0.0.1,8080,,80\"\n";
+        let i = parse_vm_info(s).unwrap();
+        assert_eq!((i.name.as_str(), i.uuid.as_str()), ("cp-k8s(x)", "u-1"));
+        assert_eq!(i.state, VmState::PowerOff);
+        assert_eq!(i.forwards.len(), 2);
+        assert_eq!(i.forwards[0].host_port, 60010);
+        assert_eq!(i.forwards[1].host_ip, "127.0.0.1");
+    }
+
+    #[test]
+    fn reads_networks_with_spaces_in_names() {
+        let ifs = "Name:            VirtualBox Host-Only Ethernet Adapter #2\nGUID:            x\n\
+                   DHCP:            Disabled\nIPAddress:       192.168.1.1\nNetworkMask:     255.255.255.0\n\
+                   IPV6Address:     fe80::1\nStatus:          Up\n\n\
+                   Name:            VirtualBox Host-Only Ethernet Adapter\nIPAddress:       192.168.56.1\n\
+                   NetworkMask:     255.255.255.0\n";
+        let h = parse_host_only(ifs, "IPAddress");
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].name, "VirtualBox Host-Only Ethernet Adapter #2");
+        assert_eq!(h[0].ip, Ipv4Addr::new(192, 168, 1, 1));
+        // VirtualBox 7.2.8의 실제 출력(GUID 뒤에도 빈 줄이 있다)
+        let nets = "Name:            vagrantnet-vbox1\nGUID:            5cab\n\nState:           Enabled\n\
+                    NetworkMask:     255.255.255.0\nLowerIP:         192.168.1.0\nUpperIP:         192.168.1.0\n\
+                    VBoxNetworkName: hostonly-vagrantnet-vbox1\n\nName:            vagrantnet-vbox2\nGUID:            424c\n\n\
+                    State:           Enabled\nNetworkMask:     255.255.255.0\nLowerIP:         192.168.56.0\n";
+        let n = parse_host_only(nets, "LowerIP");
+        assert_eq!(n.len(), 2);
+        assert_eq!(
+            (n[0].name.as_str(), n[0].ip),
+            ("vagrantnet-vbox1", Ipv4Addr::new(192, 168, 1, 0))
+        );
+        assert_eq!(n[1].ip, Ipv4Addr::new(192, 168, 56, 0));
+        let br = "Name:            en0: Wi-Fi\nIPAddress:       10.0.0.5\nNetworkMask:     255.255.255.0\nStatus:          Up\n\n\
+                  Name:            en1\nIPAddress:       0.0.0.0\nNetworkMask:     0.0.0.0\nStatus:          Down\n";
+        let b = parse_bridged(br);
+        assert_eq!(b[0].name, "en0: Wi-Fi");
+        assert!(b[0].up && !b[1].up);
+    }
+}

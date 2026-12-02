@@ -11,7 +11,25 @@ k8slab destroy
 
 ## 상태
 
-개발 중입니다. 아직 릴리스한 실행 파일은 없습니다.
+첫 릴리스(v0.1.0)를 준비하고 있습니다. 아래 설치 방법은 릴리스한 뒤부터 사용할 수 있습니다.
+
+## 설치
+
+VirtualBox 7.1 이상이 필요합니다. 베이그런트는 없어도 됩니다.
+
+[Releases](https://github.com/sysnet4admin/k8slab/releases)에서 운영체제에 맞는 파일을 받아 풉니다.
+
+| 운영체제 | 파일 | 실행 파일 |
+|---|---|---|
+| Windows | `k8slab-<버전>-x86_64-pc-windows-msvc.zip` | `k8slab.exe` |
+| macOS(Apple Silicon) | `k8slab-<버전>-aarch64-apple-darwin.tar.gz` | `k8slab` |
+| macOS(Intel) | `k8slab-<버전>-x86_64-apple-darwin.tar.gz` | `k8slab` |
+
+실행 파일을 둔 폴더를 PATH에 더하면 실습 폴더에서 `k8slab`으로 실행할 수 있습니다. 처음 실행할 때 운영체제가 막으면 아래처럼
+풉니다.
+
+- Windows: SmartScreen 경고에서 "추가 정보"를 누른 뒤 "실행"을 누릅니다. PowerShell에서는 `Unblock-File <폴더>\k8slab.exe`로도 풀 수 있습니다.
+- macOS: "개발자를 확인할 수 없다"는 창이 뜨면 터미널에서 `xattr -d com.apple.quarantine <폴더>/k8slab`을 실행합니다.
 
 ## 명령
 
@@ -171,11 +189,11 @@ provision = [
 
 ## box
 
-실습 VM이 사용하는 `sysnet4admin/Ubuntu-k8s` box도 이 저장소에서 만듭니다. GitHub Actions에서 amd64와 arm64를 VM 없이
-3분 안에 만듭니다(`box/README.md`).
+실습 VM은 `sysnet4admin/Ubuntu-k8s` box를 사용합니다. 처음 `up`할 때 `https://box.kuberneteslab.dev`에서 호스트에 맞는 box(amd64나
+arm64, 약 1 GB)를 받아 `~/.k8slab/boxes/`에 둡니다. 베이그런트로 받아 둔 box가 있으면 다시 받지 않고 그 box를 사용합니다.
 
 ## 지원 범위
 
 - box: `sysnet4admin/Ubuntu-k8s`
-- 하이퍼바이저: VirtualBox
+- 하이퍼바이저: VirtualBox 7.1 이상
 - 호스트: Windows, macOS(Apple Silicon, Intel)

@@ -1,0 +1,95 @@
+# k8slab 작업 안내
+
+k8slab은 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버네티스 실습 환경을 만드는 도구다. 베이그런트(Vagrant)가
+하던 일(VM과 네트워크 생성, 프로비저닝 스크립트 실행)만 한다. Rust로 작성하고 Windows와 macOS용 실행 파일 하나로 배포한다.
+사용법과 k8slabfile 형식은 `README.md`에 있다.
+
+## 범위
+
+- 대상은 `tools/sync-fixtures.sh`의 `REPOS`에 있는 저장소다. sysnet4admin의 쿠버네티스 강의 저장소 4개, 『요즘 개발자를 위한
+  쿠버네티스/도커』(2판) 저장소, `sysnet4admin/Research`의 시험 클러스터에서 Ubuntu box를 사용하는 Vagrantfile이다. 앤서블 강의와
+  책은 대상이 아니다.
+- box는 `sysnet4admin/Ubuntu-k8s`만 지원한다. 하이퍼바이저는 VirtualBox만, 호스트는 Windows와 macOS만 지원한다.
+- 하위 명령과 옵션은 베이그런트와 같게 둔다. 수강생은 영상의 `vagrant up`에서, 자동화 스크립트는 `vagrant`에서 프로그램 이름만
+  바꾸면 되게 하기 위해서다.
+- 지금 대상에 필요한 것만 만든다. 새 목적이 생기면 그때 기능을 더하고 미리 일반화하지 않는다.
+- 강의 영상에 나오는 명령과 결과가 달라지면 안 된다. 실습 저장소의 동작을 바꾸는 우회는 k8slab 안에서 처리한다.
+- box를 받는 주소(`https://box.kuberneteslab.dev`)는 강의 저장소와 책에 이미 들어가 있어 바꾸지 않는다.
+
+## 설정 파일
+
+- k8slab의 설정 파일은 실습 폴더마다 1개 두는 `k8slabfile`이고 TOML 문법으로 작성한다. 다른 이름이나 별도 설정 파일을 두지 않는다.
+- 폴더에 k8slabfile과 Vagrantfile이 모두 있으면 k8slabfile을 먼저 읽는다. 둘 중 1개만 있으면 그 파일을 읽는다.
+- k8slabfile은 프로그램이 아니라 데이터 파일이다. 자주 바꾸는 값은 `[vars]`에 모으고 VM은 `키 = 값`으로 적는다. 문자열 안에서는
+  `{이름}`, `{이름[a..b]}`, `{i}`만 사용하고 반복은 `count` 1가지만 둔다. 조건문, 중첩 반복, 계산은 두지 않는다. Vagrantfile(Ruby)의
+  프로그래밍 기능을 k8slabfile에 다시 만들지 않는다.
+- 형식이나 표기를 바꾸자는 제안은 유지보수가 쉬워진다는 근거가 있을 때만 한다. 다른 도구(Helm 등)에서 익숙하다는 것은 근거가
+  아니다.
+- 내부 모델(`src/lab/mod.rs`)은 베이그런트의 개념(provider, forwarded_port 등)이 아니라 k8slab의 개념(노드, IP, SSH 포트, 프로비저닝)으로
+  둔다. Vagrantfile은 이 모델로 바꿔서 읽는다. 그래야 Vagrantfile 해석을 지워도 나머지가 그대로 남는다.
+- 모든 VM에 공통인 box와 VirtualBox 그룹은 `[lab]`에 둔다. 모르는 키와 옮길 수 없는 설정은 조용히 버리지 않고 오류로 알린다.
+- `convert`는 Vagrantfile의 구문 트리를 보고 옮긴다. `(1..N).each`에 define 1개만 있는 반복은 `count`가 되고 그 밖의 반복(배열
+  반복, 중첩 반복, 반복 변수로 조건을 거는 반복)은 VM을 하나씩 펼쳐 적는다. 펼친 반복에 사용한 변수는 `[vars]`에 두지 않고 값을
+  직접 적는다. 옮긴 결과는 Vagrantfile 실행 결과와 같은지 확인한 뒤에만 작성한다.
+- 지금 있는 Vagrantfile은 강의 영상이 그 파일을 기준으로 하므로 지우지 않는다. 언제 지울지는 저장소마다 정한다.
+
+## Vagrantfile 해석(호환용)
+
+Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용하는 호환 기능이다. 해석기를 키우지 않는다. Ruby 함수처럼 해석기가
+다루지 않는 문법을 사용하는 프로젝트는 k8slabfile로 옮긴다.
+
+- `src/vagrantfile/`는 Ruby 전체가 아니라 대상 Vagrantfile이 사용하는 문법만 해석한다(변수, 문자열 치환, 범위 잘라내기, `each` 반복,
+  `if`, 해시, `` `uname -m` ``).
+- 정답은 `tools/oracle.rb`다. Vagrantfile을 실제 Ruby로 실행하되 베이그런트 대신 설정 호출만 기록한다. `tests/fixtures.rs`가 Rust 해석
+  결과와 정답을 Vagrantfile마다, arm64와 x86_64 각각 비교한다.
+- 대상 Vagrantfile이 바뀌면 `tools/sync-fixtures.sh`로 시험 자료를 다시 만들고 `cargo test`를 실행한다. 골든 파일 대상이 바뀌었으면
+  `K8SLAB_UPDATE_GOLDEN=1 cargo test --test convert`로 다시 만들고 차이를 확인한다. 새 문법이 나오면 `tools/oracle.rb`와
+  `src/vagrantfile/`를 같은 규칙으로 함께 수정한다. 한쪽만 수정하지 않는다.
+- define 없이 `config.vm`에 바로 설정하면 베이그런트처럼 "default" VM 하나로 본다. define과 함께 사용하는 경우는 지원하지 않는다.
+  포워딩 설정이 없으므로 베이그런트처럼 SSH를 2222번에서 시작해 빈 포트를 찾는다(2판 책 2.1.3).
+- VMware 설정만 있는 VM이 있다(harbor 실습 2개는 arm64에서만, learning.kit의 `2.4-add-node4/k8s-adv`와 `7.9/k8s-UpTo-10GiB/arm64`는
+  arm64와 x86_64 모두). VirtualBox 설정이 없으면 VMware 설정의 CPU와 메모리를 사용한다. 아키텍처마다 결과가 다르면 VirtualBox 쪽의 VM
+  이름과 그룹을 사용한다(`src/lab/from_vagrant.rs`, `src/lab/convert.rs`). 그 밖의 차이는 오류다.
+
+## 베이그런트와 같게 맞춘 동작
+
+- 설계와 근거는 `docs/up.md`(`up`), `docs/commands.md`(`halt`, `destroy`, `status`, `ssh`, `snapshot`)에 있다. 베이그런트와 같게 맞출
+  동작마다 베이그런트 소스 경로를 적었다. 동작을 바꾸면 이 문서도 함께 수정한다.
+- `up`의 VirtualBox 동작은 셸 시제품 `tools/reference/k8s-lab.sh`를 따른다.
+- 의도적으로 다르게 한 것: CRLF 스크립트를 LF 1개로 바꾼다(베이그런트는 LF 2개로 바꿔 줄 끝 `\`가 끊긴다). 근거는 `docs/up.md`의
+  "프로비저닝"에 있다.
+- `status`와 `ssh -c`의 출력 형식은 자동화 스크립트가 그대로 읽으므로 바꾸지 않는다(`docs/commands.md`).
+- `upload`는 만들지 않는다. 추가 디스크와 프로비저닝의 reboot는 대상 Vagrantfile이 사용하지 않아 만들지 않았다.
+
+## 구성
+
+| 위치 | 내용 |
+|---|---|
+| `src/` | 명령(`main.rs`, `up.rs`, `manage.rs`, `sshcmd.rs`), VirtualBox(`vbox.rs`), box(`boxes.rs`), 게스트 작업(`guest.rs`, `ssh.rs`), 노드 상태(`state.rs`), Vagrantfile 해석기(`vagrantfile/`) |
+| `src/lab/` | 실습 환경 모델(`mod.rs`), k8slabfile 읽기, 펼치기, 작성(`k8slabfile.rs`, `placeholder.rs`), Vagrantfile을 모델로 바꾸기(`from_vagrant.rs`)와 k8slabfile로 옮기기(`convert.rs`) |
+| `tests/` | 해석기와 oracle 비교(`fixtures.rs`, 시험 자료 `fixtures/`), 변환 시험과 골든 파일(`convert.rs`, `golden/`), 실제 sshd 시험(`ssh.rs`) |
+| `docs/` | `up`과 나머지 명령의 설계 |
+| `tools/` | 정답 생성기(`oracle.rb`), 시험 자료 스크립트(`sync-fixtures.sh`), `up`의 참고인 셸 시제품(`reference/k8s-lab.sh`) |
+| `.github/workflows/ci.yml` | push마다 리눅스, macOS, Windows에서 시험한다. 실제 sshd 시험과 정답이 oracle과 같은지도 확인한다 |
+| `.github/workflows/release.yml` | `v*` 태그에서 macOS(arm64, x86_64)와 Windows 실행 파일을 Releases에 올린다. 직접 실행하면 실행 파일만 아티팩트로 만든다 |
+
+## 확인
+
+```bash
+cargo test
+tools/sync-fixtures.sh   # 대상 저장소에서 Vagrantfile과 정답을 다시 만든다(ruby, git 필요)
+cargo run -- plan -f <Vagrantfile> --arch arm64
+cargo run -- convert <폴더>            # 폴더의 Vagrantfile을 k8slabfile로 바꾼다
+cargo run -- convert --check <폴더>    # k8slabfile과 Vagrantfile이 같은 모델인지 비교한다
+```
+
+- CI에서는 VM을 띄울 수 없다. VM 동작을 바꾸면 실제 VM으로 확인한다. Windows와 macOS의 차이(호스트 전용 네트워크, 경로, 권한)가
+  있는 곳은 Windows와 macOS 모두에서 본다.
+- 실제 VM으로 시험할 때는 VirtualBox 관리자 창을 닫아 둔다. 오래 켜 둔 관리자 창이 VM을 많이 만들고 지우는 동안 메모리를 수십 GB까지
+  차지한 일이 있었다.
+- Windows에서 호스트 전용 어댑터를 처음 만들 때는 관리자 권한(UAC) 창이 뜬다. 베이그런트와 같은 동작이다.
+
+## 그 밖의 규칙
+
+- 문서와 코드 주석은 한국어로 작성한다. 커밋 메시지는 한국어로 작성하고 AI 어트리뷰션 트레일러를 넣지 않는다.
+- 릴리스는 `v*` 태그로 한다. 태그를 올리면 Release 워크플로가 실행 파일과 SHA256SUMS를 Releases에 올린다.

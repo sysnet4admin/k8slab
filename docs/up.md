@@ -1,0 +1,236 @@
+# `k8slab up` 설계 (2026-12-01)
+
+`up`은 실습 폴더의 설정을 읽어 VirtualBox에 VM을 만들어 부팅하고 처음 1번 프로비저닝한다. 수강생이 영상의 `vagrant up`을
+`k8slab up`으로 바꿔 실행했을 때 같은 결과(VM 이름, VirtualBox 그룹, IP, SSH 포트, 프로비저닝 순서와 방식)가 나와야 한다.
+VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP, MetalLB, 재시작까지 확인한 셸 시제품)를 따르고
+베이그런트와 다르게 동작할 수 있는 곳은 베이그런트 소스를 기준으로 맞춘다. 근거로 삼은 베이그런트 소스 경로를 항목마다 적었다.
+
+## 범위
+
+- 명령: `k8slab up [이름...]`. 이름을 주면 그 노드만 올린다(자동화 스크립트가 `vagrant up w3-k8s-1.36.2`처럼 사용한다).
+- 옵션은 `--no-provision` 1개다(프로비저닝만 하지 않는다). 자동화 스크립트가 `vagrant up --no-provision`과 `vagrant up 이름1 이름2`를
+  사용한다. 강의는 옵션을 붙이지 않는다. 없는 이름을 주면 멈춘다. 베이그런트가 받는 `/정규식/` 이름은 사용하는 곳이 없어 두지 않는다.
+- 호스트: Windows와 macOS(README의 지원 범위). Linux에서는 `up`을 지원하지 않는다(시험만 Linux CI에서 돌린다). Windows on ARM은
+  지원하지 않는다(x86_64 실행 파일이 에뮬레이션으로 돌면 amd64 box를 선택한다).
+- VirtualBox 7.1 이상. 강의가 안내하는 버전이 7.1.10이고 베이그런트의 7.1, 7.2 드라이버도 7.0과 차이가 없다.
+- 만들지 않는 것: 공유 폴더, GUI 창. `halt`, `destroy`, `status`, `ssh`, `snapshot`은 `docs/commands.md`에 있다.
+- 출력 문구는 베이그런트와 같지 않다. 같아야 하는 것은 만들어지는 VM과 프로비저닝 결과다.
+
+## 흐름
+
+노드는 적힌 순서대로 1대씩 끝까지 올린다(베이그런트와 같다). 워커의 `kubeadm join`은 컨트롤 플레인이 먼저 프로비저닝되어 있어야
+하므로 순서가 중요하다.
+
+1. 설정 읽기: k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽어 실행 모델(`lab::Lab`)로 만든다. 지금의 `validate`를 그대로 적용한다.
+2. `VBoxManage` 준비
+   - 찾기: Windows는 `VBOX_MSI_INSTALL_PATH`, 그다음 `C:\Program Files\Oracle\VirtualBox`. macOS는 `/usr/local/bin`. 그 밖에는 `PATH`
+     (`driver/base.rb`).
+   - 실행할 때 `LANG=C`로 영어 출력을 받는다. 잠금 오류는 잠시 뒤 다시 실행한다. `startvm`이 종료 코드 1이어도 출력에
+     "successfully started"가 있으면 성공으로 본다(`driver/base.rb`, `driver/version_5_0.rb`).
+   - 버전이 7.1보다 낮으면 멈추고 알린다.
+3. 호스트 전용 네트워크: 노드가 사용하는 /24 대역마다 찾고 없으면 만든다.
+   - macOS는 `hostonlynet`, Windows는 `hostonlyif`. 이름이 아니라 대역으로 찾는다(`action/network.rb`). Windows 어댑터 이름에는 공백이
+     있으므로 줄 전체를 이름으로 읽는다.
+   - 대역 충돌은 베이그런트와 같게 판단한다(`action/network.rb`, `driver/version_7_0.rb`의 `read_bridged_interfaces`). `list bridgedifs`의
+     인터페이스 중 네트워크 주소가 실습 대역과 같고 상태가 Down이 아닌 것이 있으면 멈춘다. 매번 확인하되 macOS에서는 이미 있는 호스트
+     전용 네트워크와 같은 대역의 인터페이스를 뺀다. 실습 VM이 실행 중이면 VirtualBox의 `bridge100`이 192.168.1.1로 보이기 때문이다.
+   - Windows에서 어댑터를 만든 뒤 IP를 주지 못하면 그 어댑터를 지운다. 남겨 두면 다음 실행에서 찾지 못해 계속 쌓인다.
+4. 노드마다 VM을 찾는다("노드 상태"). 다른 곳이 만든 같은 이름의 VM이 있으면 네트워크와 box를 건드리기 전에 멈춘다.
+5. box와 기본 VM: 새로 만들 노드가 있을 때만 준비한다(베이그런트도 VM이 없을 때만 box를 찾는다). 그래서 box를 지워도 이미 만든 VM은
+   부팅된다. box를 버전과 아키텍처마다 1번만 가져온다(`VBoxManage import`). 이름은 `Ubuntu-k8s-<버전>-<아키텍처>-base(k8slab)`, 그룹은
+   `/k8slab-base`, 스냅숏 `base`를 만든다. 기본 VM은 부팅하거나 지우지 않는다. 스냅숏이 없으면 다시 만든다.
+6. 노드 VM 만들기: 복제 직전에 VM 이름을 상태에 적고 `clonevm --snapshot base --options link --register`. NIC1 MAC을 box의 값으로
+   맞춘다(`action/match_mac_address.rb`, 만들 때 1번). 복제가 실패하면 VM과 기록을 지운다.
+7. 부팅(VM이 멈춰 있을 때). 베이그런트는 부팅할 때마다 아래를 다시 적용한다(`action.rb`의 `action_boot`). 그래서 k8slabfile의 CPU나
+   메모리를 바꾸면 다음 부팅에 반영된다.
+   - `modifyvm`: 그룹(`clonevm --groups`는 반영되지 않아 여기서 지정), CPU, 메모리, NIC1 NAT, NIC2 호스트 전용
+     네트워크, 케이블 연결
+   - `--rtcuseutc on`, `--natdnsproxy1 on`: 베이그런트처럼 따로 실행하고 실패해도 넘어간다(`action/sane_defaults.rb`). VirtualBox 7.2
+     도움말에 `--natdnsproxy` 옵션이 보이지 않아 한 명령에 묶으면 전체가 실패할 수 있다
+   - NIC1의 포트 포워딩 규칙을 모두 지우고 SSH 규칙을 다시 적는다(아래 "SSH 포트"). amd64 box에는 `ssh`(2222) 규칙이 이미 들어 있어
+     그대로 두면 같은 이름의 규칙을 더할 수 없다(amd64 box의 `box.ovf`, 베이그런트의 ClearForwardedPorts)
+   - `startvm --type headless`, SSH로 로그인될 때까지 5분까지 기다린다. 기다리는 동안 VM이 꺼지면 바로 멈추고(베이그런트
+     `WaitForCommunicator`), 비밀번호가 3번 연달아 거부되면 멈춘다(그 포트를 다른 VM이 사용하고 있을 수 있다)
+   - 게스트 설정(`src/guest.rs`): 호스트 이름을 먼저, 고정 IP를 다음에 한다. `action_boot`에서 SetHostname이 Network보다 안쪽에
+     있어 먼저 끝나기 때문이다. 이 box는 systemd, `hostnamectl`, systemd-networkd, netplan을 사용하므로 베이그런트가 확인해 선택하는
+     경로 중 그 경로만 둔다. 실행 중, 저장됨, 일시 정지 상태의 VM에는 하지 않는다(베이그런트도 부팅할 때만 한다).
+     - 호스트 이름(`lib/vagrant/util/guest_hosts.rb`, `guests/debian/cap/change_host_name.rb`): `hostname -f`가 이미 같으면 아무것도
+       하지 않는다. 다르면 `/etc/hosts`에 `127.0.X.1 <이름> <이름>`을 비어 있는 첫 X에 더한다. 이 box에서는 `127.0.1.1 vagrant`가 남고
+       `127.0.2.1`에 더해진다. 그다음 `/etc/hostname`, `/etc/mailname`을 적고 `hostnamectl set-hostname`,
+       `systemctl restart systemd-networkd`를 실행한다. `/etc/hosts`를 다시 적지 않는 실습(2판 책 2.2.x, 콘솔 실습, A.029 kwok)에서는
+       이 줄이 그대로 남는다.
+     - 고정 IP(`guests/debian/cap/configure_networks.rb`): `/tmp/vagrant-network-entry-<시각>`에 올린 뒤 `/etc/netplan/50-vagrant.yaml`로
+       옮기고 `chown root:root`, `chmod 0644`, `netplan apply`. 내용은 Ruby `to_yaml` 결과와 같다(`---`로 시작하고 `addresses` 아래에
+       `- <IP>/24`). 넷마스크는 베이그런트 기본값 255.255.255.0이다. box가 NIC 이름을 `eth0`,
+       `eth1`로 고정하므로(커널 옵션 `net.ifnames=0`) 베이그런트와 같은 파일을 그대로 사용한다.
+8. 프로비저닝(아래 "프로비저닝"): 처음 1번만. 올릴 노드의 스크립트와 복사할 파일이 모두 있는지는 설정을 읽은 직후 VM을 건드리기 전에
+   확인한다(베이그런트의 ConfigValidate). 도중에 파일이 없다는 것을 알면 상태가 "시작함"으로 남아 다시 할 수 없기 때문이다. 시작하기 전에 상태를 "시작함"으로 적어 도중에 실패해도 다음 `up`에서 다시 하지
+   않는다(베이그런트의 sentinel 파일과 같다). `--no-provision`이면 하지 않고 기록도 남기지 않는다(다음 `up`에서 한다). VM 상태별로는
+   베이그런트 `action_start`와 같다: 실행 중이면 SSH 로그인을 기다린 뒤 프로비저닝만 하고 저장됨이면 다시 시작한 뒤 프로비저닝하고
+   일시 정지면 풀기만 한다.
+
+## 노드 상태
+
+상태는 실습 폴더의 `.k8slab/`에 노드마다 둔다: VM 이름, VM UUID, 프로비저닝 상태(없음, 시작함, 마침). `.k8slab/` 안에 `*`만 적은 `.gitignore`를
+만든다(강의 저장소는 `.vagrant/`만 무시한다). SSH 포트는 상태에 두지 않고 VM의 포워딩 규칙에서 읽는다.
+
+| 상태 | `up`이 하는 일 |
+|---|---|
+| 기록 없음, 같은 이름의 VM 없음 | 만들고 부팅하고 프로비저닝 |
+| 기록 없음, 같은 이름의 VM 있음 | 멈추고 알린다(다른 폴더나 베이그런트가 만든 VM. 베이그런트가 만들었으면 `vagrant destroy`를 안내) |
+| 기록 있음, VM이 없음(밖에서 지움) | 기록을 지우고 새로 만든다 |
+| 이름만 기록됨(복제한 뒤 UUID를 적기 전에 중단됨) | 그 이름의 VM이 있으면 이어받고 없으면 새로 만든다 |
+| VM 저장됨(saved) | 규칙을 바꿀 수 없으므로 SSH 포트가 사용 중이면 멈춘다(베이그런트 `action_resume`). 아니면 다시 시작한다 |
+| VM 멈춤, 프로비저닝 마침 | 부팅만 한다 |
+| VM 실행 중, 프로비저닝 마침 | 건너뛴다 |
+| VM 있음, 프로비저닝 없음(만든 뒤 중단됨, `--no-provision`) | 부팅하고 프로비저닝을 이어서 한다. 베이그런트도 프로비저닝 표시가 없으면 실행 중인 VM을 프로비저닝한다(`action.rb`) |
+| VM 있음, 프로비저닝 시작함(도중 실패) | 다시 프로비저닝하지 않고 `destroy` 뒤 `up`을 안내한다. 베이그런트는 첫 프로비저닝 직전에 표시를 남긴다(`action/builtin/provision.rb`) |
+
+## SSH 포트 (`action/builtin/handle_forwarded_port_collisions.rb`)
+
+- 부팅할 때마다 노드별로 정한다. 다른 실행 중인 VM이 그 포트로 포워딩하거나, 그 포트에 TCP로 접속되거나, `0.0.0.0`에 그 포트로
+  묶을 수 없으면 사용 중이다. 마지막 확인은 Windows가 Hyper-V, WSL2, Docker용으로 예약해 둔 포트를 잡기 위해서다(아무도 듣지
+  않아 접속 확인으로는 비어 보인다).
+- 사용 중이면 2200~2250에서 사용 중이 아닌 가장 낮은 포트로 바꾸고 알린다. 앞 노드가 선택한 포트도 사용 중으로 본다.
+- 포트를 지정하지 않은 노드(2판 책 2.1.3)는 2222를 먼저 사용하고 사용 중이면 2200부터 찾는다. 이 규칙은 `127.0.0.1`에만 연다.
+  강의처럼 포트를 지정한 규칙은 모든 주소에 연다.
+- 바뀐 포트는 기억하지 않고 부팅할 때마다 다시 정한다. 새로 복제한 VM에는 box의 기본 규칙(ssh 2222)이 따라와서 VM의 규칙을
+  지난번 포트로 볼 수 없다. 조건이 같으면 같은 포트가 나온다.
+
+## box (`action/builtin/handle_box.rb`)
+
+- 캐시에 box가 있으면 카탈로그를 읽지 않는다. `box_version`이 없으면 캐시 여러 곳을 통틀어 가장 높은 버전을 사용하고 같은 버전이면
+  `~/.k8slab/boxes`의 것을 사용한다. 베이그런트와 같다.
+- 캐시에 없을 때만 카탈로그(`[lab]`의 `box_url`, 없으면 `https://box.kuberneteslab.dev/<box 이름>`)를 읽어 `box_version` 또는
+  가장 높은 버전을 받고 SHA-256을 확인한 뒤 푼다(`boxes::fetch`, 1.0.0 box는 gzip tar).
+  - 선택(`lib/vagrant/box_metadata.rb`): VirtualBox용이고 아키텍처가 정확히 같은 box만 선택한다. `box_version`은 정확히 같은 버전만
+    찾는다(대상 Vagrantfile은 버전 1개만 적는다). 카탈로그에 그 버전이나 아키텍처가 없으면 있는 버전을 알리고 멈춘다(정한 것 6).
+    `checksum_type`은 sha256만 받는다.
+  - 받으면서 바로 `<캐시>/<버전>/<아키텍처>/virtualbox.part`에 풀고 SHA-256도 함께 계산한다. 다 받은 뒤 값이 다르거나 `box.ovf`가
+    없으면 푼 것을 지운다. 맞으면 이름을 `virtualbox`로 바꾼다. 베이그런트는 box 파일을 다 받은 뒤 푸는데, k8slab은 box 파일을 따로
+    두지 않아 디스크(약 1 GB)와 시간을 아낀다. 도중에 멈추면 다음 `up`에서 처음부터 다시 받는다(이어 받기는 없다). `box.ovf`가 없는
+    `virtualbox` 폴더(손으로 지운 경우 등)는 지우고 다시 받는다.
+  - 같은 box를 받는 k8slab이 여럿이면(실습 폴더 2개에서 동시에 `up`) `virtualbox.lock` 파일 잠금으로 1개씩 받는다. 나중에 시작한
+    쪽은 기다렸다가 먼저 받은 box를 사용한다. 베이그런트도 이 단계를 잠근다(`box_add.rb`, 베이그런트는 오류로 멈춘다). 잠금은
+    프로세스가 끝나면(Ctrl-C 포함) OS가 풀므로 남은 잠금 때문에 멈추지 않는다. 정한 것 9(`up` 동시 실행에 잠금을 두지 않음)는 VM
+    단계의 이야기다. box를 받는 몇 분 동안은 VM이 아직 없어 두 번째 실행이 멈추지 않기 때문에 이 단계만 잠근다.
+  - HTTP: 접속 30초, 받는 도중 60초 동안 아무것도 오지 않으면 멈춘다. 실패하면 원인(연결 종료, 디스크 부족 등)까지 알린다.
+  - 프록시는 curl(베이그런트가 사용한다)과 같은 규칙으로 정한다. https는 `https_proxy`, `HTTPS_PROXY`, http는 `http_proxy`, 없으면
+    `all_proxy`, `ALL_PROXY`이고 `no_proxy`, `NO_PROXY`에 맞는 호스트는 거치지 않는다. SOCKS 프록시도 사용한다. ureq의 기본
+    규칙은 `ALL_PROXY`를 먼저 보아 curl과 다르다.
+  - 인증서는 OS의 인증서 저장소로 확인한다(rustls-platform-verifier). 회사나 학교 네트워크, 백신이 HTTPS를 검사하려고 OS에 넣어 둔
+    인증서도 믿는다. Windows의 베이그런트(curl, Schannel)도 OS 저장소를 사용한다.
+  - 진행 상황은 터미널이면 같은 줄을 갱신하고 아니면(스크립트가 출력을 파일에 남길 때) 10%마다 1줄씩 출력한다.
+- 캐시: `~/.k8slab/boxes/`. 베이그런트가 받아 둔 box(`$VAGRANT_HOME` 또는 `~/.vagrant.d`의
+  `boxes/sysnet4admin-VAGRANTSLASH-Ubuntu-k8s/<버전>/<아키텍처>/virtualbox`)도 다시 사용한다.
+- 아키텍처는 실행할 때의 호스트로 정한다(`boxes::host_arch`). macOS는 `sysctl hw.optional.arm64`로 Rosetta로 돌아도 실제 CPU를
+  본다. Windows는 amd64다(Windows on ARM은 지원하지 않는다).
+
+## 프로비저닝 (`provisioners/shell/provisioner.rb`, `communicators/ssh/communicator.rb`, `kernel_v2/config/ssh.rb`)
+
+게스트에서 실행하는 명령은 모두(게스트 설정 포함) 베이그런트 SSH 통신기의 `execute`처럼 보낸다. SSH 사용자(vagrant)로 `bash -l`(root가
+필요하면 `sudo -E -H bash -l`)을 PTY 없이 실행하고 표준 입력에 아래를 보낸 뒤 입력을 닫는다(EOF). 출력은 표시(`<표시>`, 베이그런트와 같은
+값)가 나오기 전까지 버린다. 로그인 셸이 찍는 배너가 섞이지 않게 하기 위해서다.
+
+```
+export TERM="vt100"
+printf '<표시>'
+(>&2 printf '<표시>')
+<명령>
+exit
+```
+
+종료 코드를 받은 뒤에도 서버가 채널을 닫을 때까지 남은 출력을 받는다. sshd는 종료 코드를 남은 출력보다 먼저 보낼 수 있다(CI의
+sshd에서 표준 오류가 종료 코드 뒤에 왔다). 강의 스크립트는 `(sleep 540 && kubectl apply ...)&`처럼 작업을 띄워 두고 끝나는데 그 작업이
+출력을 잡고 있으면 서버가 채널을 닫지 않는다. 그때는 1초 뒤 채널을 닫고 다음으로 넘어간다. 베이그런트는 종료 코드를 받으면 바로
+닫는다. 띄운 작업은 게스트에서 계속 실행된다. 기다리면 컨트롤 플레인에서
+9~12분 멈춘다. 또 B.015처럼 그 작업이 워커에 레이블을 붙이는 실습은 워커가 아직 없어 레이블이 붙지 않는다. 표준 입력을 보내는 동안에도
+출력을 읽는다. 원격 명령이 입력을 다 읽기 전에 끝나도(권한 없음 등) 멈추지 않고 오류를 알리기 위해서다.
+
+파일은 SSH 사용자로 올린다. 먼저 `mkdir -p "<폴더>"`를 실행한다. 베이그런트는 SCP를 사용하고 k8slab은 `cat > <경로>`로 받는다. 새
+파일의 권한은 SCP(`scp -t`)처럼 원본 파일의 권한에서 umask를 뺀 값이고 이미 있는 파일은 권한을 그대로 둔다. 원본 권한은 베이그런트가
+보내는 값과 같다. 셸 프로비저닝 스크립트와 netplan 내용은 Ruby `Tempfile`에 넣어 올리므로 0600이다. `copy`는 호스트 파일의 권한이다
+(Windows에서 Ruby는 일반 파일을 0644로 알린다). box의 vagrant 사용자는 umask가 002라서 그냥 `cat`으로 받으면 0664가 된다.
+
+- `script`, `inline`
+  - 스크립트(inline은 명령을 담은 파일)를 `/tmp/vagrant-shell`에 올리고 `chown -R vagrant /tmp/vagrant-shell`(실패해도 넘어간다). 그다음
+    root로 `chmod +x '/tmp/vagrant-shell' && 이름="값" /tmp/vagrant-shell "인자1" "인자2"`를 실행한다. 작업 위치는 `/home/vagrant`,
+    `sudo -H`라서 HOME은 `/root`다.
+  - args와 env 값은 큰따옴표로 감싸고 안의 `"`는 `"\""`로 바꾼다(`quote_and_escape`). 그래서 `$PATH`는 게스트 셸이 펼친다.
+    Vagrantfile의 args가 목록이 아니라 값 1개이면 베이그런트는 따옴표 없이 넣는다. 대상 Vagrantfile에서 그런 값은 숫자, IP, 버전뿐이라
+    따옴표가 있어도 결과가 같다.
+  - bash는 파이프에서 1바이트씩 읽으므로 스크립트가 실행될 때 표준 입력에는 `exit` 줄과 EOF만 남는다. 그래서 `cp -i`(starter.kit
+    `controlplane_node.sh`) 같은 묻는 명령이 멈추지 않고 `exit`을 답으로 읽는다.
+  - 종료 코드가 0이 아니면 멈추고 다음 노드로 넘어가지 않는다. 출력(표준 출력, 표준 오류)은 줄마다 `    <노드>: `를 붙여 보여 준다.
+  - CRLF는 LF 1개로 바꾼다. 의도한 차이다. 베이그런트(`gsub(/\r\n?$/, "\n")`)는 다음 줄이 이어지는 CRLF를 LF 2개로 바꿔서 줄 끝 `\`로
+    이어지는 명령이 끊긴다. 강의 저장소 5개에는 `.gitattributes`가 없어 Windows에서 클론하면 스크립트가 CRLF가 되고 대상 Vagrantfile이
+    프로비저닝하는 스크립트 93개 중 55개가 줄 끝 `\`를 사용한다. k8slab은 LF로 클론했을 때와 같은 결과를 낸다.
+  - 강의 스크립트는 작업 위치에 의존한다(`controlplane_node.sh`가 `/home/vagrant`에서 받은 저장소를 `$HOME`으로 옮긴다).
+- `copy`: 줄바꿈을 바꾸지 않고 그대로 SSH 사용자로 올린다(`provisioners/file/provisioner.rb`). `to`는 베이그런트처럼 게스트 셸로
+  펼친다(`echo; printf <경로>`, `guests/linux/cap/shell_expand_guest_path.rb`). 상대 경로는 홈 기준이고 `/`로 끝나면 그 폴더 안에 원본
+  이름으로 둔다. 폴더 복사는 사용하는 곳이 없어 오류로 알린다.
+- `reboot`(4단계, 만들지 않았다): 만든다면 스크립트가 끝나면 실패했어도 재부팅한다(베이그런트와 같다). 재부팅 전과 뒤의 부팅 ID
+  (`/proc/sys/kernel/random/boot_id`)를 비교해 실제로 다시 부팅됐는지 확인한 뒤 다음 프로비저닝으로 넘어간다(`guests/linux/cap/reboot.rb`).
+- 알려진 차이: 베이그런트는 첫 접속에서 공개된 기본 키를 VM마다 새 키로 바꾼다. k8slab은 비밀번호로 접속하고 키를 바꾸지 않는다.
+  키에 의존하는 강의 스크립트는 없다.
+
+## 구성과 의존성
+
+| 위치 | 하는 일 |
+|---|---|
+| `src/vbox.rs` | `VBoxManage` 찾기, 실행(재시도, `LANG=C`), 출력 읽기. 시험에서는 가짜 실행기로 바꾼다 |
+| `src/boxes.rs` | box 캐시, 카탈로그, 받기, 확인, 풀기 |
+| `src/ssh.rs` | 내장 SSH: 로그인 대기, 로그인한 연결에서 명령 실행(표준 입력 보내기, 출력 받기) |
+| `src/guest.rs` | 게스트에서 하는 일: 베이그런트 방식의 명령 실행, 파일 올리기, 호스트 이름, 고정 IP, 셸 프로비저닝, copy. SSH 연결은 가짜로 바꿔 시험한다 |
+| `src/state.rs` | `.k8slab/` 상태 |
+| `src/up.rs` | 흐름, 노드 상태 표, SSH 포트 선택 |
+
+- HTTP: `ureq`(rustls, ring, platform-verifier, socks-proxy), 풀기: `tar`, `flate2`, 확인: `sha2`. 모두 순수 Rust이거나 `russh`와
+  같은 `ring`, OS 라이브러리를 사용해 빌드 도구가 늘지 않는다. 파일 잠금은 표준 라이브러리(`File::lock`)를 사용한다
+- SSH: `russh`를 `default-features = false, features = ["ring"]`로 사용한다. 암호 구현이 `ureq`와 같은 `ring` 1가지가 되고 Windows
+  빌드에 CMake나 NASM이 필요 없다. 비동기라 `tokio`가 따라오지만 `src/ssh.rs` 안에서만 단일 스레드로 사용한다. SFTP는 사용하지 않는다.
+- 이 의존성들은 빌드할 때 C와 어셈블리를 컴파일한다(`ring`). 실행할 때는 시스템 라이브러리가 필요 없다. Windows 실행 파일은
+  `crt-static`으로 묶어 VC 런타임이 없어도 실행되게 한다.
+- 더 단순한 내장 SSH는 없다. `ssh2`는 macOS에서 OpenSSL이 필요하고 `ssh-rs`는 2023년 뒤로 릴리스가 없다.
+
+## 시험
+
+CI에서는 VM을 띄울 수 없다. VM이 실제로 뜨는지는 실제 VM으로 단계마다 확인하고 아래는 자동으로 시험한다.
+
+- 가짜 `VBoxManage` 실행기로: 노드 상태 표, 만들기 도중 실패 처리, 만드는 명령의 인자(시제품과 같은지)
+- `VBoxManage` 출력 견본 읽기, 호스트 전용 네트워크와 대역 충돌 판단, SSH 포트 선택(앞 노드와 겹치는 경우 포함)
+- box 캐시와 버전 선택, 카탈로그 읽기
+- 프로비저닝 입력 문자열이 베이그런트가 만드는 것과 같은지(따옴표 포함), CRLF 바꾸기
+- Linux CI에서 실제 `sshd`로(비밀번호가 vagrant이고 sudo가 되는 vagrant 사용자를 만든다): 스크립트 올리기와 실행, 작업 위치와 HOME,
+  env와 args 펼치기, 표준 입력 EOF, 종료 코드, `copy`. 위 "프로비저닝"의 내용을 VM 없이 확인한다(`tests/ssh.rs`). 같은 시험을 실습 VM에도
+  실행할 수 있다(`K8SLAB_SSH_TEST_PORT=60010 cargo test --test ssh`). 호스트 이름과 고정 IP는 시험하는 기기를 바꾸므로 가짜 연결로만
+  시험하고 실제 VM에서 확인한다
+
+## 구현 순서
+
+단계마다 독립 검토를 받고 실제 VM으로 확인한다.
+
+1. VM 만들기, 네트워크, 부팅, SSH 로그인 대기, 상태(box는 캐시나 베이그런트가 받아 둔 것을 사용한다). Apple Silicon Mac, Intel Mac,
+   Windows에서 띄워 본다.
+2. 게스트 설정(호스트 이름, 고정 IP)과 프로비저닝(script, inline, copy, env, args), Linux CI의 `sshd` 시험
+3. box 받기(카탈로그, SHA-256, 풀기)
+4. reboot와 추가 디스크. 디스크를 붙일 컨트롤러는 box마다 다르다(arm64 `VirtIO Controller`, amd64 `SATA`). `showvminfo`에서 읽는다.
+   만들지 않았다(정한 것 10).
+
+## 정한 것 (2026-12-01)
+
+| # | 질문 | 정한 것 | 이유 |
+|---|---|---|---|
+| 1 | VM 이름(`vm_name`)이 없는 노드를 VirtualBox에 어떤 이름으로 만들까(VMware 전용 폴더 2개의 10대, 2.1.3) | `<폴더 이름>_<노드 이름>`에서 영문, 숫자, `-`, `_` 밖의 글자를 뺀다(2.1.3은 `213_default`) | 베이그런트는 같은 규칙에 시각과 난수를 붙인다(`action/set_name.rb`). 빼면 다시 만들어도 이름이 같다 |
+| 2 | 다른 폴더나 베이그런트가 같은 이름으로 만든 VM이 있으면 | 멈추고 겹치는 이름을 알린다 | 베이그런트도 오류다(VMNameExists). 다른 폴더의 VM을 지우거나 사용하지 않는다 |
+| 3 | 폴더별 상태를 어디에 둘까 | 실습 폴더의 `.k8slab/` | 베이그런트의 `.vagrant/`와 같은 자리다 |
+| 4 | box를 어디에 받아 둘까 | `~/.k8slab/boxes/`, 베이그런트가 받아 둔 box도 다시 사용한다 | 베이그런트를 사용한 수강생은 670~970 MB를 다시 받지 않는다 |
+| 5 | 캐시에 box가 있는데 카탈로그에 더 높은 버전이 나오면 | 캐시의 것을 사용한다. 신규 버전을 받을 방법은 나중에 정한다 | 베이그런트도 box가 있으면 카탈로그를 보지 않는다. 수강생이 모르는 사이에 box가 바뀌지 않는다 |
+| 6 | 카탈로그에 없는 버전(learning.kit `old-v1.23.1`의 0.5.1) | 오류로 알리고 멈춘다 | 카탈로그에는 1.0.0만 있다. 쿠버네티스 1.23 실습을 최신 box로 띄우면 결과가 달라질 수 있다. 0.5.1 box 파일은 남은 곳이 없어 카탈로그에 올릴 수도 없다(Vagrant Cloud 사본은 2026-12-31에 지워진다, 2026-12-02 확인). 베이그런트 캐시에 0.5.1이 있으면 4번 규칙대로 그것을 사용한다 |
+| 7 | 연결 복제를 사용할까(기본 VM 1대가 VirtualBox 목록의 `/k8slab-base` 그룹에 보인다) | 사용한다 | VM마다 디스크 전체를 가져오지 않아 디스크를 적게 사용한다. 시간은 시제품과 베이그런트가 비슷했다(4분 2초, 4분 14초) |
+| 8 | SSH 로그인 방법 | 비밀번호(vagrant/vagrant), 호스트 키는 확인하지 않는다 | box가 이미 허용한다(실습 스크립트가 sshpass를 사용). 키 파일을 배포할 필요가 없다 |
+| 9 | 같은 폴더에서 `up`을 동시에 2개 실행하면 | 잠금을 두지 않는다 | 강의, 책, 자동화 스크립트에 같은 폴더에서 `vagrant`를 동시에 실행하는 곳이 없다. 실수로 2번 실행해도 2번째 실행은 같은 이름의 VM을 보고 멈춘다(2번) |
+| 10 | reboot와 추가 디스크를 k8slabfile에 어떻게 적을까 | 만들지 않는다(2026-12-02) | 대상 Vagrantfile 중 사용하는 것이 없다. 필요해지면 그때 정한다 |
+
+Windows에서 호스트 전용 어댑터를 처음 만들 때는 VirtualBox가 관리자 권한(UAC) 창을 띄운다. 베이그런트와 같은 동작이며 Windows에서
+확인할 항목이다.

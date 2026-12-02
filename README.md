@@ -15,18 +15,44 @@ k8slab destroy
 
 ## 설치
 
-VirtualBox 7.1 이상이 필요합니다. 베이그런트는 없어도 됩니다.
+VirtualBox 7.1 이상이 필요합니다. 베이그런트는 없어도 됩니다. 터미널에서 아래 명령 1줄을 실행합니다.
 
-[Releases](https://github.com/sysnet4admin/k8slab/releases)에서 운영체제에 맞는 파일을 받아 풉니다.
+```bash
+# macOS(터미널)
+curl -fsSL https://k8slab.kuberneteslab.dev/install.sh | sh
+```
+
+```powershell
+# Windows(PowerShell)
+irm https://k8slab.kuberneteslab.dev/install.ps1 | iex
+```
+
+실행 파일을 `~/.k8slab/bin`(Windows는 `%USERPROFILE%\.k8slab\bin`)에 두고 PATH에 더합니다. 관리자 권한은 필요 없습니다. 새 터미널을
+열면 `k8slab`을 사용할 수 있습니다. 같은 명령을 다시 실행하면 최신 버전으로 바뀝니다. 버전을 정하려면 `K8SLAB_VERSION`을 지정합니다.
+
+```bash
+curl -fsSL https://k8slab.kuberneteslab.dev/install.sh | K8SLAB_VERSION=v0.1.0 sh
+```
+
+```powershell
+$env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1 | iex
+```
+
+지우려면 `~/.k8slab/bin` 폴더를 지우고 PATH에서 뺍니다. macOS는 `~/.zshrc`에서 `# k8slab`로 끝나는 줄을, Windows는 사용자 환경
+변수 Path의 그 폴더를 지웁니다. `~/.k8slab/boxes`에는 받은 box(약 1 GB)가 있습니다.
+
+### 직접 받기
+
+[Releases](https://github.com/sysnet4admin/k8slab/releases)에서 운영체제에 맞는 파일을 받아 풀고 실행 파일이 있는 폴더를 PATH에
+더해도 됩니다.
 
 | 운영체제 | 파일 | 실행 파일 |
 |---|---|---|
-| Windows | `k8slab-<버전>-x86_64-pc-windows-msvc.zip` | `k8slab.exe` |
-| macOS(Apple Silicon) | `k8slab-<버전>-aarch64-apple-darwin.tar.gz` | `k8slab` |
-| macOS(Intel) | `k8slab-<버전>-x86_64-apple-darwin.tar.gz` | `k8slab` |
+| Windows | `k8slab-x86_64-pc-windows-msvc.zip` | `k8slab.exe` |
+| macOS(Apple Silicon) | `k8slab-aarch64-apple-darwin.tar.gz` | `k8slab` |
+| macOS(Intel) | `k8slab-x86_64-apple-darwin.tar.gz` | `k8slab` |
 
-실행 파일을 둔 폴더를 PATH에 더하면 실습 폴더에서 `k8slab`으로 실행할 수 있습니다. 처음 실행할 때 운영체제가 막으면 아래처럼
-풉니다.
+브라우저로 받은 실행 파일은 처음 실행할 때 운영체제가 막을 수 있습니다. 그때는 아래처럼 풉니다.
 
 - Windows: SmartScreen 경고에서 "추가 정보"를 누른 뒤 "실행"을 누릅니다. PowerShell에서는 `Unblock-File <폴더>\k8slab.exe`로도 풀 수 있습니다.
 - macOS: "개발자를 확인할 수 없다"는 창이 뜨면 터미널에서 `xattr -d com.apple.quarantine <폴더>/k8slab`을 실행합니다.

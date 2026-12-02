@@ -57,3 +57,55 @@ jobs:
             done
           done < <(find tests/fixtures -name Vagrantfile | sort)
           exit $fail
+
+  install:
+    # 설치 스크립트(install.sh, install.ps1)를 시험한다. 릴리스와 같은 이름으로 압축 파일과 SHA256SUMS를 만들어 로컬 HTTP
+    # 서버에 두고 K8SLAB_DOWNLOAD_URL로 가리킨다. Windows는 수강생이 주로 사용하는 Windows PowerShell 5.1로 실행한다
+    name: install (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --locked
+      - name: Package like a release
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cp target/debug/k8slab.exe . && 7z a dist/k8slab-x86_64-pc-windows-msvc.zip k8slab.exe >/dev/null
+            (cd dist && sums=$(sha256sum ./*) && printf '%s\n' "$sums" | sed 's# \./# #' > SHA256SUMS)
+          else
+            arch=x86_64
+            [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]] && arch=aarch64
+            cp target/debug/k8slab . && tar -czf "dist/k8slab-$arch-apple-darwin.tar.gz" k8slab
+            (cd dist && sums=$(shasum -a 256 ./*) && printf '%s\n' "$sums" | sed 's# \./# #' > SHA256SUMS)
+          fi
+          cat dist/SHA256SUMS
+      - name: install.sh
+        if: runner.os == 'macOS'
+        run: |
+          (cd dist && python3 -m http.server 8765 >/dev/null 2>&1 &)
+          sleep 2
+          export K8SLAB_DOWNLOAD_URL=http://127.0.0.1:8765 K8SLAB_INSTALL_DIR="$RUNNER_TEMP/bin" SHELL=/bin/zsh ZDOTDIR="$RUNNER_TEMP"
+          sh install.sh
+          sh install.sh   # 다시 실행해도 PATH 줄을 1번만 더한다
+          "$RUNNER_TEMP/bin/k8slab" --version
+          test "$(grep -c '# k8slab' "$RUNNER_TEMP/.zshrc")" = 1
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Start-Process python -ArgumentList '-m','http.server','8765','--directory','dist' -WindowStyle Hidden
+          Start-Sleep 3
+          $env:K8SLAB_DOWNLOAD_URL = 'http://127.0.0.1:8765'
+          $env:K8SLAB_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
+          # irm ... | iex와 같게 스크립트 내용을 문자열로 실행한다
+          Get-Content -Raw -Encoding UTF8 install.ps1 | Invoke-Expression
+          Get-Content -Raw -Encoding UTF8 install.ps1 | Invoke-Expression
+          k8slab --version
+          if ($LASTEXITCODE -ne 0) { throw 'k8slab --version이 실패했다' }
+          $entries = (Get-ItemProperty HKCU:\Environment).Path -split ';' | Where-Object { $_ -eq "$env:RUNNER_TEMP\bin" }
+          if (@($entries).Count -ne 1) { throw '사용자 PATH에 설치 폴더가 1번만 들어가야 한다' }

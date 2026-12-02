@@ -32,10 +32,8 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          # 태그가 아니면(직접 실행) 커밋 앞 7자리를 이름에 넣는다
-          ver="${GITHUB_REF_NAME}"
-          [[ "$GITHUB_REF" == refs/tags/* ]] || ver="${GITHUB_SHA::7}"
-          name="k8slab-${ver}-${{ matrix.target }}"
+          # 설치 스크립트(install.sh, install.ps1)가 releases/latest/download/<이름>으로 받을 수 있게 이름에 버전을 넣지 않는다
+          name="k8slab-${{ matrix.target }}"
           mkdir -p dist
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             cp "target/${{ matrix.target }}/release/k8slab.exe" .
@@ -62,5 +60,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd dist && sha256sum ./* | sed 's# \./# #' > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          # 목록을 먼저 만든 뒤 파일로 쓴다. 바로 SHA256SUMS로 보내면 빈 SHA256SUMS가 목록에 섞일 수 있다
+          (cd dist && sums=$(sha256sum ./*) && printf '%s\n' "$sums" | sed 's# \./# #' > SHA256SUMS)
+          # v0.1.0-rc.1처럼 -가 들어간 태그는 사전 릴리스로 올린다. 사전 릴리스는 releases/latest가 가리키지 않는다
+          pre=()
+          [[ "$GITHUB_REF_NAME" == *-* ]] && pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes "${pre[@]}"

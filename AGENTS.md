@@ -15,6 +15,9 @@ k8slab은 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버�
 - 지금 대상에 필요한 것만 만든다. 새 목적이 생기면 그때 기능을 더하고 미리 일반화하지 않는다.
 - 강의 영상에 나오는 명령과 결과가 달라지면 안 된다. 실습 저장소의 동작을 바꾸는 우회는 k8slab 안에서 처리한다.
 - box를 받는 주소(`https://box.kuberneteslab.dev`)는 강의 저장소와 책에 이미 들어가 있어 바꾸지 않는다.
+- 설치 주소(`https://k8slab.kuberneteslab.dev/install.sh`, `install.ps1`)도 강의 자료와 책에 들어가므로 바꾸지 않는다. 이 주소는
+  리다이렉트로 이 저장소 main 브랜치의 `install.sh`, `install.ps1`을 가리킨다. 그래서 main의 설치 스크립트 2개는 늘 동작하는 상태로 둔다.
+  CI의 `install` 작업이 설치 스크립트 2개를 시험한다.
 
 ## 설정 파일
 
@@ -67,10 +70,11 @@ Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용�
 |---|---|
 | `src/` | 명령(`main.rs`, `up.rs`, `manage.rs`, `sshcmd.rs`), VirtualBox(`vbox.rs`), box(`boxes.rs`), 게스트 작업(`guest.rs`, `ssh.rs`), 노드 상태(`state.rs`), Vagrantfile 해석기(`vagrantfile/`) |
 | `src/lab/` | 실습 환경 모델(`mod.rs`), k8slabfile 읽기, 펼치기, 작성(`k8slabfile.rs`, `placeholder.rs`), Vagrantfile을 모델로 바꾸기(`from_vagrant.rs`)와 k8slabfile로 옮기기(`convert.rs`) |
+| `install.sh`, `install.ps1` | 설치 스크립트(macOS, Windows). Releases에서 받아 SHA-256을 확인하고 `~/.k8slab/bin`에 둔 뒤 PATH에 더한다 |
 | `tests/` | 해석기와 oracle 비교(`fixtures.rs`, 시험 자료 `fixtures/`), 변환 시험과 골든 파일(`convert.rs`, `golden/`), 실제 sshd 시험(`ssh.rs`) |
 | `docs/` | `up`과 나머지 명령의 설계 |
 | `tools/` | 정답 생성기(`oracle.rb`), 시험 자료 스크립트(`sync-fixtures.sh`), `up`의 참고인 셸 시제품(`reference/k8s-lab.sh`) |
-| `.github/workflows/ci.yml` | push마다 리눅스, macOS, Windows에서 시험한다. 실제 sshd 시험과 정답이 oracle과 같은지도 확인한다 |
+| `.github/workflows/ci.yml` | push마다 리눅스, macOS, Windows에서 시험한다. 실제 sshd 시험, 정답이 oracle과 같은지, 설치 스크립트도 확인한다 |
 | `.github/workflows/release.yml` | `v*` 태그에서 macOS(arm64, x86_64)와 Windows 실행 파일을 Releases에 올린다. 직접 실행하면 실행 파일만 아티팩트로 만든다 |
 
 ## 확인
@@ -92,4 +96,7 @@ cargo run -- convert --check <폴더>    # k8slabfile과 Vagrantfile이 같은 �
 ## 그 밖의 규칙
 
 - 문서와 코드 주석은 한국어로 작성한다. 커밋 메시지는 한국어로 작성하고 AI 어트리뷰션 트레일러를 넣지 않는다.
-- 릴리스는 `v*` 태그로 한다. 태그를 올리면 Release 워크플로가 실행 파일과 SHA256SUMS를 Releases에 올린다.
+- 릴리스는 `v*` 태그로 한다. 태그를 올리면 Release 워크플로가 실행 파일과 SHA256SUMS를 Releases에 올린다. `-`가 들어간
+  태그(`v0.1.0-rc.1` 등)는 사전 릴리스가 되고 최신 릴리스로 잡히지 않는다.
+- 릴리스 압축 파일 이름에는 버전을 넣지 않는다(`k8slab-<타깃>.tar.gz`, `.zip`). 설치 스크립트가 `releases/latest/download/<이름>`으로
+  받기 때문이다.

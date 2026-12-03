@@ -57,6 +57,16 @@ $env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1
 - Windows: SmartScreen 경고에서 "추가 정보"를 누른 뒤 "실행"을 누릅니다. PowerShell에서는 `Unblock-File <폴더>\k8slab.exe`로도 풀 수 있습니다.
 - macOS: "개발자를 확인할 수 없다"는 창이 뜨면 터미널에서 `xattr -d com.apple.quarantine <폴더>/k8slab`을 실행합니다.
 
+### Windows에서 처음 실행할 때
+
+- 처음 `k8slab up`을 실행하면 VirtualBox가 호스트 전용 어댑터를 만들면서 "이 앱이 디바이스를 변경할 수 있도록 허용하시겠어요?"
+  (VirtualBox Interface, Oracle America, Inc.) 창을 2번 띄웁니다. 어댑터를 만들 때와 IP를 정할 때입니다. 두 번 모두 "예"를
+  누릅니다. 어댑터는 남아 있으므로 다음부터는 뜨지 않습니다.
+- Hyper-V, 가상 머신 플랫폼(WSL2), Windows 하이퍼바이저 플랫폼, 메모리 무결성 중 하나라도 켜져 있으면 Windows 하이퍼바이저가
+  돌고 VirtualBox는 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM 부팅이 멈출 수 있습니다. k8slab은 이 상태를 알아내 부팅 전에
+  알립니다. 부팅되지 않으면 "Windows 기능 켜기/끄기"에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제하고
+  (메모리 무결성은 Windows 보안 > 장치 보안 > 코어 격리에서 끕니다) PC를 다시 시작합니다. 베이그런트를 사용할 때와 같은 설정입니다.
+
 ## 명령
 
 실습 폴더(k8slabfile이나 Vagrantfile이 있는 폴더)에서 실행합니다. 명령과 옵션은 베이그런트와 같습니다. `vagrant`를 `k8slab`으로

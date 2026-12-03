@@ -55,6 +55,10 @@ w1-k8s-1.35.0             not created (virtualbox)
   모두 거절하면 1, 일부만 거절하면 2로 끝난다(베이그런트와 같다).
 - 위 `halt`의 `-f`와 같이 종료한다(베이그런트 기본값 `force_halt: true`). 그다음 `unregistervm --delete`, 상태에서 그 노드를 지운다.
   inaccessible인 VM은 지우지 않고 건너뛴다.
+- Windows에서는 전원을 끊은 직후 VM 프로세스가 끝나면서 `Logs\VBoxHardening.log`를 늦게 써서 `--delete`가 이 파일과 VM 폴더를
+  남길 수 있다. 폴더가 남으면 같은 이름의 VM을 다시 만들 때 VirtualBox가 VM 폴더 이름을 바꾸지 못한다. 그래서 지우기 전에
+  `CfgFile`로 VM 폴더를 알아 두고, 지운 뒤 그 폴더에 `Logs` 폴더만 남아 있으면 5초까지 다시 해 보며 지운다. 다른 파일이 있으면
+  건드리지 않는다. 베이그런트에는 없는 처리다(베이그런트는 같은 순서로 지워도 이 파일을 남기지 않았다).
 - 기본 VM(`/k8slab-base`)과 box, 호스트 전용 네트워크는 지우지 않는다(아래 "정한 것" 3).
 
 ## ssh (`plugins/commands/ssh/command.rb`, `lib/vagrant/action/builtin/ssh_run.rb`, `lib/vagrant/util/ssh.rb`)

@@ -349,6 +349,7 @@ pub(crate) fn env_with<'a>(
             graceful_halt: Duration::ZERO,
             confirm: Box::new(|_| Ok(true)),
             new_uuid: Box::new(|name| format!("uuid-{name}")),
+            hypervisor: false,
         },
         waited,
     )

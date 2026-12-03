@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -129,6 +129,8 @@ pub struct VmInfo {
     pub uuid: String,
     pub state: VmState,
     pub forwards: Vec<Forward>,
+    /// VM 파일이 있는 폴더(`CfgFile`의 상위 폴더)
+    pub dir: Option<PathBuf>,
 }
 
 /// 호스트 전용 네트워크(macOS `hostonlynet`) 또는 어댑터(Windows `hostonlyif`)
@@ -369,10 +371,41 @@ impl<R: Runner> Vbox<R> {
         self.must(&["controlvm", vm, "resume"]).map(|_| ())
     }
 
-    /// VM과 디스크를 지운다(`destroy`, 만드는 도중 실패했을 때)
+    /// VM과 디스크를 지운다(`destroy`, 만드는 도중 실패했을 때). 로그만 남은 VM 폴더도 지운다([`remove_leftover_logs`])
     pub fn delete(&self, vm: &str) -> Result<(), String> {
-        self.must(&["unregistervm", vm, "--delete"]).map(|_| ())
+        let dir = self.info(vm).ok().flatten().and_then(|i| i.dir);
+        self.must(&["unregistervm", vm, "--delete"])?;
+        if let Some(d) = dir {
+            remove_leftover_logs(&d);
+        }
+        Ok(())
     }
+}
+
+/// `unregistervm --delete`가 남긴 VM 폴더를 지운다. Windows에서는 전원을 끊은 직후 VM 프로세스가 끝나면서
+/// `Logs\VBoxHardening.log`를 늦게 쓰므로 `--delete`가 이 파일과 폴더를 남길 수 있다. 폴더가 남으면 같은 이름의 VM을
+/// 다시 만들 때 VirtualBox가 VM 폴더 이름을 바꾸지 못한다. `Logs` 폴더만 남았을 때만 지우고 5초까지 다시 해 본다
+fn remove_leftover_logs(dir: &Path) {
+    for _ in 0..10 {
+        if !dir.exists() || !only_logs(dir) {
+            return;
+        }
+        if std::fs::remove_dir_all(dir).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// 폴더에 `Logs` 폴더 밖의 것이 없는지
+fn only_logs(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .all(|e| e.file_name() == "Logs" && e.path().is_dir())
+        })
+        .unwrap_or(false)
 }
 
 fn parse_version(s: &str) -> Result<(u32, u32), String> {
@@ -425,6 +458,7 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
             uuid: get("UUID")?,
             state: VmState::Other("inaccessible".into()),
             forwards: Vec::new(),
+            dir: None,
         });
     }
     let state = match get("VMState")?.as_str() {
@@ -450,11 +484,17 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
             });
         }
     }
+    // 값 안의 `\`는 `\\`로 나온다(Windows 경로)
+    let dir = m
+        .get("CfgFile")
+        .map(|f| PathBuf::from(f.replace("\\\\", "\\")))
+        .and_then(|f| f.parent().map(Path::to_path_buf));
     Ok(VmInfo {
         name: get("name")?,
         uuid: get("UUID")?,
         state,
         forwards,
+        dir,
     })
 }
 
@@ -543,6 +583,33 @@ mod tests {
         assert_eq!(i.forwards.len(), 2);
         assert_eq!(i.forwards[0].host_port, 60010);
         assert_eq!(i.forwards[1].host_ip, "127.0.0.1");
+        assert_eq!(i.dir, None);
+        let i = parse_vm_info(&format!("{s}CfgFile=\"/vms/cp-k8s(x)/cp-k8s(x).vbox\"\n")).unwrap();
+        assert_eq!(i.dir, Some(PathBuf::from("/vms/cp-k8s(x)")));
+        if cfg!(windows) {
+            let w = format!("{s}CfgFile=\"C:\\\\Users\\\\u\\\\VirtualBox VMs\\\\cp\\\\cp.vbox\"\n");
+            let i = parse_vm_info(&w).unwrap();
+            assert_eq!(i.dir, Some(PathBuf::from(r"C:\Users\u\VirtualBox VMs\cp")));
+        }
+    }
+
+    #[test]
+    fn removes_a_vm_folder_left_with_only_logs() {
+        let base = std::env::temp_dir().join(format!("k8slab-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (logs_only, with_disk) = (base.join("a"), base.join("b"));
+        for d in [&logs_only, &with_disk] {
+            std::fs::create_dir_all(d.join("Logs")).unwrap();
+            std::fs::write(d.join("Logs").join("VBoxHardening.log"), "x").unwrap();
+        }
+        std::fs::write(with_disk.join("disk.vmdk"), "x").unwrap();
+        remove_leftover_logs(&logs_only);
+        remove_leftover_logs(&with_disk);
+        remove_leftover_logs(&base.join("none"));
+        assert!(!logs_only.exists());
+        // VM 파일이 남은 폴더는 건드리지 않는다
+        assert!(with_disk.join("Logs").join("VBoxHardening.log").exists());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

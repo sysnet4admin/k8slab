@@ -53,10 +53,16 @@ pub struct Env<R: Runner> {
     pub confirm: Confirm,
     /// 새 VM의 UUID를 정한다(VM 이름을 받는다)
     pub new_uuid: Box<dyn Fn(&str) -> String>,
+    /// Windows 하이퍼바이저가 켜져 있는지. 켜져 있으면 VirtualBox가 Hyper-V를 거쳐(NEM) VM을 실행한다
+    pub hypervisor: bool,
 }
 
 /// SSH 로그인을 기다리는 시간
 const SSH_LIMIT: Duration = Duration::from_secs(300);
+
+/// Windows 하이퍼바이저가 켜져 있을 때 알리는 문구. 이때 VirtualBox 7.2와 Windows 10에서 Ubuntu box의 부팅이 initramfs에서
+/// 멈추는 것을 확인했다(베이그런트도 같다)
+pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2 등)가 켜져 있어 VirtualBox가 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM 부팅이 멈출 수 있습니다. 부팅되지 않으면 'Windows 기능 켜기/끄기'에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼을 끄고 PC를 다시 시작하세요";
 
 /// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
 pub fn load_lab(dir: &Path) -> Result<Lab, String> {
@@ -334,6 +340,14 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         if let Some(i) = env.vbox.info(&uuid)? {
             others.extend(i.forwards.iter().map(|f| f.host_port));
         }
+    }
+
+    if env.hypervisor
+        && found
+            .iter()
+            .any(|(_, _, i)| !matches!(i, Some(i) if i.state == VmState::Running))
+    {
+        println!("알림: {HYPERVISOR_HINT}");
     }
 
     // 4. 노드마다 만들고 부팅하고 프로비저닝한다. 워커의 join은 컨트롤 플레인이 끝나 있어야 하므로 1대씩 끝까지 한다
@@ -614,10 +628,16 @@ pub fn ssh_port_of(info: &VmInfo) -> Option<u16> {
         .map(|f| f.host_port)
 }
 
-/// SSH 로그인을 기다린다. 기다리는 동안 VM이 꺼지면 바로 멈춘다
+/// SSH 로그인을 기다린다. 기다리는 동안 VM이 꺼지면 바로 멈춘다. Windows 하이퍼바이저가 켜져 있으면 실패에 그 안내를 붙인다
 pub fn wait<R: Runner>(env: &Env<R>, uuid: &str, port: u16) -> Result<(), String> {
     let alive = || matches!(env.vbox.info(uuid), Ok(Some(i)) if i.state == VmState::Running);
-    (env.wait_ssh)(port, SSH_LIMIT, &alive)
+    (env.wait_ssh)(port, SSH_LIMIT, &alive).map_err(|e| {
+        if env.hypervisor {
+            format!("{e}\n{HYPERVISOR_HINT}")
+        } else {
+            e
+        }
+    })
 }
 
 /// 멈춰 있는 VM에 설정을 다시 적용하고 부팅해 SSH 로그인을 기다린다. 사용한 SSH 포트를 돌려준다
@@ -955,6 +975,20 @@ mod tests {
         let (e, _) = env(&fake, roots, &[], false);
         assert!(up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).is_err());
         assert!(fake.has("hostonlyif remove VirtualBox Host-Only Ethernet Adapter #2"));
+    }
+
+    #[test]
+    fn ssh_timeout_explains_windows_hypervisor() {
+        let (roots, dir) = setup("hyperv");
+        let fake = Fake::default();
+        let (mut e, _) = env(&fake, roots, &[], false);
+        e.wait_ssh = Box::new(|_, _, _| Err("300초가 지나도 SSH로 로그인되지 않습니다".into()));
+        let lab = lab::parse(LAB).unwrap();
+        let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
+        assert!(!err.contains(HYPERVISOR_HINT));
+        e.hypervisor = true;
+        let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
+        assert!(err.starts_with("300초가 지나도") && err.ends_with(HYPERVISOR_HINT));
     }
 
     #[test]

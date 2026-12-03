@@ -91,7 +91,9 @@ cargo run -- convert --check <폴더>    # k8slabfile과 Vagrantfile이 같은 �
   있는 곳은 Windows와 macOS 모두에서 본다.
 - 실제 VM으로 시험할 때는 VirtualBox 관리자 창을 닫아 둔다. 오래 켜 둔 관리자 창이 VM을 많이 만들고 지우는 동안 메모리를 수십 GB까지
   차지한 일이 있었다.
-- Windows에서 호스트 전용 어댑터를 처음 만들 때는 관리자 권한(UAC) 창이 뜬다. 베이그런트와 같은 동작이다.
+- Windows에서 호스트 전용 어댑터를 처음 만들 때는 관리자 권한(UAC) 창이 2번 뜬다(만들기, IP 지정). 베이그런트와 같은 동작이다.
+- Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼 등)가 켜진 PC에서는 VirtualBox가 Hyper-V를 거쳐 VM을 실행하고 부팅이 멈출 수
+  있다(베이그런트도 같다). Windows에서 VM으로 확인할 때는 이 기능들을 끄고 한다(`docs/up.md`).
 
 ## 그 밖의 규칙
 

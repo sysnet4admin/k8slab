@@ -298,14 +298,15 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         box_roots: boxes::roots(),
         arch: boxes::host_arch(),
         host_only_net: cfg!(target_os = "macos"),
-        // 다른 프로그램이 듣고 있거나(접속됨) Windows가 예약해 둔 포트(묶을 수 없음)면 사용 중이다
+        // 다른 프로그램이 듣고 있거나(접속됨) Windows가 예약해 둔 포트(묶을 수 없음)면 사용 중이다. 묶기만 하고 듣지(listen)
+        // 않는다. 들으면 Windows 방화벽이 k8slab.exe의 통신을 허용할지 묻는 창을 띄운다
         port_busy: Box::new(|p| {
             let connect = std::net::TcpStream::connect_timeout(
                 &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
                 std::time::Duration::from_millis(300),
             )
             .is_ok();
-            connect || std::net::TcpListener::bind(("0.0.0.0", p)).is_err()
+            connect || !can_bind(p)
         }),
         wait_ssh: Box::new(|p, limit, alive| ssh::wait_login(p, limit, alive)),
         connect: Box::new(|p| Ok(Box::new(ssh::Session::connect(p)?) as Box<dyn guest::Remote>)),
@@ -318,6 +319,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         }),
         graceful_halt: std::time::Duration::from_secs(60),
         new_uuid: Box::new(new_uuid),
+        hypervisor: hypervisor_present(),
         confirm: Box::new(|q| {
             use std::io::{IsTerminal, Write};
             if !std::io::stdin().is_terminal() {
@@ -334,6 +336,31 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             Ok(matches!(a.trim(), "y" | "Y" | "yes" | "YES"))
         }),
     })
+}
+
+/// Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2, 메모리 무결성 등)가 켜져 있는지. 켜져 있으면 Windows도 그 위에서
+/// 돌아 CPUID의 하이퍼바이저 비트(leaf 1, ECX 31번)가 1이다(`Win32_ComputerSystem.HypervisorPresent`와 같다)
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn hypervisor_present() -> bool {
+    // Rust 버전에 따라 `__cpuid`가 unsafe가 아닐 수 있다. x86_64는 모두 CPUID를 지원한다
+    #[allow(unused_unsafe)]
+    let ecx = unsafe { std::arch::x86_64::__cpuid(1) }.ecx;
+    ecx >> 31 & 1 == 1
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn hypervisor_present() -> bool {
+    false
+}
+
+/// VirtualBox가 포워딩에 사용할 `0.0.0.0:<포트>`에 묶을 수 있는지. Windows가 Hyper-V, WSL2, Docker용으로 예약해 둔 포트는
+/// 아무도 듣지 않아도 묶을 수 없다
+fn can_bind(port: u16) -> bool {
+    use socket2::{Domain, Socket, Type};
+    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
+    Socket::new(Domain::IPV4, Type::STREAM, None)
+        .and_then(|s| s.bind(&addr.into()))
+        .is_ok()
 }
 
 /// 새 VM의 UUID(버전 4 형식). 시각, 프로세스 번호, VM 이름의 SHA-256에서 만든다

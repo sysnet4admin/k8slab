@@ -967,6 +967,7 @@ dependencies = [
  "russh",
  "serde_json",
  "sha2",
+ "socket2",
  "tar",
  "tokio",
  "toml",

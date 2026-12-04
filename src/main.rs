@@ -355,11 +355,19 @@ fn hypervisor_present() -> bool {
 
 /// VirtualBox가 포워딩에 사용할 `0.0.0.0:<포트>`에 묶을 수 있는지. Windows가 Hyper-V, WSL2, Docker용으로 예약해 둔 포트는
 /// 아무도 듣지 않아도 묶을 수 없다
+/// VirtualBox NAT처럼 SO_REUSEADDR을 켜고 묶는다(Windows 제외). 켜지 않으면 VM이 꺼질 때 VirtualBox가 먼저 닫은 연결의
+/// TIME_WAIT(약 30초)를 사용 중으로 보아 `halt` 직후 `up`에서 SSH 포트를 다른 번호로 바꾼다(VirtualBox는 그 포트로 시작한다).
+/// 다른 프로그램이 듣는 포트는 그대로 묶지 못한다. Windows의 SO_REUSEADDR은 듣는 포트도 묶게 하므로 켜지 않는다(Windows는
+/// TIME_WAIT가 묶기를 막지 않는다)
 fn can_bind(port: u16) -> bool {
     use socket2::{Domain, Socket, Type};
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
     Socket::new(Domain::IPV4, Type::STREAM, None)
-        .and_then(|s| s.bind(&addr.into()))
+        .and_then(|s| {
+            #[cfg(not(windows))]
+            s.set_reuse_address(true)?;
+            s.bind(&addr.into())
+        })
         .is_ok()
 }
 
@@ -425,4 +433,35 @@ fn ssh_run(
 
 fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_bind;
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    /// 듣는 쪽이 먼저 닫아 그 포트에 TIME_WAIT를 남긴다(VM이 꺼질 때 VirtualBox NAT 쪽과 같다)
+    fn port_in_time_wait() -> u16 {
+        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (a, _) = l.accept().unwrap();
+        drop(a);
+        let _ = c.read(&mut [0u8; 1]);
+        drop(c);
+        drop(l);
+        port
+    }
+
+    #[test]
+    fn time_wait_port_is_free() {
+        assert!(can_bind(port_in_time_wait()));
+    }
+
+    #[test]
+    fn listening_port_is_taken() {
+        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        assert!(!can_bind(l.local_addr().unwrap().port()));
+    }
 }

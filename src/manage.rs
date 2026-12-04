@@ -111,8 +111,12 @@ fn graceful<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo) -> Result<bool,
     let _ = guest::execute(&mut *r, true, "systemctl poweroff", &mut |_, _| {});
     let start = Instant::now();
     loop {
-        if matches!(env.vbox.info(&info.uuid)?, Some(i) if i.state == VmState::PowerOff) {
-            return Ok(true);
+        // VM이 꺼지는 도중에는 showvminfo가 잠깐 실패한다("The object is not ready", E_ACCESSDENIED). 기다리는 동안은
+        // 다시 묻는다(베이그런트 read_state도 retryable로 다시 묻는다)
+        match env.vbox.info(&info.uuid) {
+            Ok(Some(i)) if i.state == VmState::PowerOff => return Ok(true),
+            Err(e) if start.elapsed() >= env.graceful_halt => return Err(e),
+            _ => {}
         }
         if start.elapsed() >= env.graceful_halt {
             return Ok(false);
@@ -535,6 +539,26 @@ mod tests {
         assert!(
             pos("discardstate uuid-w1-k8s(lab)") < pos("snapshot uuid-w1-k8s(lab) restore base")
         );
+    }
+
+    #[test]
+    fn halt_asks_again_while_virtualbox_is_not_ready() {
+        let (fake, roots, dir, lab) = running("halt-notready");
+        fake.set_state("w1-k8s(lab)", "poweroff");
+        fake.set_state("w2-k8s(lab)", "poweroff");
+        let (mut e, _) = env(&fake, roots, &[], true);
+        e.graceful_halt = Duration::from_secs(2);
+        // 정상 종료를 보낸 뒤 첫 상태 조회가 실패한다
+        let not_ready = fake.not_ready.clone();
+        e.connect = Box::new(move |port| {
+            not_ready.set(1);
+            Ok(Box::new(FakeRemote {
+                port,
+                log: GuestLog::default(),
+            }) as Box<dyn guest::Remote>)
+        });
+        halt(&e, &dir, &lab, &[], false).unwrap();
+        assert!(fake.has("controlvm uuid-cp-k8s(lab) poweroff"));
     }
 
     #[test]

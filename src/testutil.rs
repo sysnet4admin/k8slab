@@ -5,7 +5,7 @@ use crate::state::Provision;
 use crate::state::State;
 use crate::up::Env;
 use crate::vbox::{Output, Runner, Vbox};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -31,6 +31,8 @@ pub(crate) struct Fake {
     pub(crate) bridged: RefCell<String>,
     pub(crate) fail_clone: bool,
     pub(crate) fail_ipconfig: bool,
+    /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
+    pub(crate) not_ready: Rc<Cell<u32>>,
 }
 
 impl Fake {
@@ -101,6 +103,12 @@ impl Runner for &Fake {
             ["list", "hostonlynets"] => ok(&self.hostonlynets.borrow()),
             ["list", "hostonlyifs"] => ok(&self.hostonlyifs.borrow()),
             ["list", "bridgedifs"] => ok(&self.bridged.borrow()),
+            ["showvminfo", id, ..] if self.not_ready.get() > 0 => {
+                self.not_ready.set(self.not_ready.get() - 1);
+                fail(&format!(
+                    "VBoxManage: error: The object is not ready\nVBoxManage: error: Details: code E_ACCESSDENIED (0x80070005), component SessionMachine, interface IMachine, callee nsISupports ({id})"
+                ))
+            }
             ["showvminfo", id, ..] => match self.name_of(id) {
                 Some(n) => {
                     let v = self.vms.borrow()[&n].clone();

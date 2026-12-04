@@ -44,7 +44,9 @@ w1-k8s-1.35.0             not created (virtualbox)
 
 - 실행 중: SSH로 `sudo systemctl poweroff`를 보내고 60초(`graceful_halt_timeout`)까지 꺼지기를 기다린다. 그래도 켜져 있으면
   `controlvm poweroff`. `-f`이면 바로 `controlvm poweroff`. SSH로 접속하지 못하면 기다리지 않고 바로 전원을 끊는다(베이그런트
-  GracefulHalt는 게스트가 준비되지 않으면 기다리지 않는다).
+  GracefulHalt는 게스트가 준비되지 않으면 기다리지 않는다). 기다리는 동안 VM이 꺼지는 도중이면 `showvminfo`가 잠깐 "The object is
+  not ready"(E_ACCESSDENIED)로 실패한다. 이때는 멈추지 않고 다시 묻는다(베이그런트 `read_state`도 `retryable: true`로 다시
+  묻는다). 기다리는 시간이 끝날 때까지 실패하면 그 오류로 멈춘다.
 - 저장됨: `discardstate`로 저장 상태를 버린다. 일시 정지: 풀고 위와 같이 종료한다. gurumeditation: 바로 전원을 끊는다(ForcedHalt는
   running과 gurumeditation일 때만 끊는다). 꺼짐, aborted, aborted-saved 등: 아무것도 하지 않는다.
 - inaccessible인 VM은 알리고 건너뛴 뒤 나머지 VM을 계속 처리한다(베이그런트는 그 VM에서 멈춘다).

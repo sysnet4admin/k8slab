@@ -9,10 +9,6 @@ k8slab halt
 k8slab destroy
 ```
 
-## 상태
-
-첫 릴리스(v0.1.0)를 준비하고 있습니다. 아래 설치 방법은 릴리스한 뒤부터 사용할 수 있습니다.
-
 ## 설치
 
 VirtualBox 7.1 이상이 필요합니다. 베이그런트는 없어도 됩니다. 터미널에서 아래 명령 1줄을 실행합니다.
@@ -52,10 +48,14 @@ $env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1
 | macOS(Apple Silicon) | `k8slab-aarch64-apple-darwin.tar.gz` | `k8slab` |
 | macOS(Intel) | `k8slab-x86_64-apple-darwin.tar.gz` | `k8slab` |
 
-브라우저로 받은 실행 파일은 처음 실행할 때 운영체제가 막을 수 있습니다. 그때는 아래처럼 풉니다.
+실행 파일에는 코드 서명이 없습니다. 위 설치 명령으로 받으면 운영체제가 막지 않지만 브라우저로 받은 실행 파일은 처음 실행할 때
+막힐 수 있습니다. 그때는 아래처럼 풉니다.
 
-- Windows: SmartScreen 경고에서 "추가 정보"를 누른 뒤 "실행"을 누릅니다. PowerShell에서는 `Unblock-File <폴더>\k8slab.exe`로도 풀 수 있습니다.
-- macOS: "개발자를 확인할 수 없다"는 창이 뜨면 터미널에서 `xattr -d com.apple.quarantine <폴더>/k8slab`을 실행합니다.
+- Windows: 탐색기에서 실행하면 SmartScreen이 "Windows의 PC 보호" 창을 띄웁니다. "추가 정보"를 누른 뒤 "실행"을 누릅니다.
+  PowerShell에서 실행하면 이 창 없이 실행됩니다. `Unblock-File <폴더>\k8slab.exe`로 표시를 지울 수도 있습니다.
+- macOS: Finder에서 열 때와 터미널에서 실행할 때 모두 Apple이 악성 코드가 없는지 확인할 수 없다는 창("“k8slab” Not Opened")이
+  뜨고, 터미널의 명령은 창을 닫을 때까지 멈춥니다. "완료(Done)"를 눌러 창을 닫고(휴지통으로 옮기지 않습니다) 터미널에서
+  `xattr -d com.apple.quarantine <폴더>/k8slab`을 실행한 뒤 다시 실행합니다.
 
 ### Windows에서 처음 실행할 때
 

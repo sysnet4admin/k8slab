@@ -17,7 +17,7 @@ k8slab은 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버�
 - box를 받는 주소(`https://box.kuberneteslab.dev`)는 강의 저장소와 책에 이미 들어가 있어 바꾸지 않는다.
 - 설치 주소(`https://k8slab.kuberneteslab.dev/install.sh`, `install.ps1`)도 강의 자료와 책에 들어가므로 바꾸지 않는다. 이 주소는
   리다이렉트로 이 저장소 main 브랜치의 `install.sh`, `install.ps1`을 가리킨다. 그래서 main의 설치 스크립트 2개는 늘 동작하는 상태로 둔다.
-  CI의 `install` 작업이 설치 스크립트 2개를 시험한다.
+  CI의 macOS와 Windows `test` 작업이 설치 스크립트 2개도 시험한다(작업을 나누면 macOS 러너를 2대 기다려야 한다).
 
 ## 설정 파일
 

@@ -291,6 +291,12 @@ fn plan(file: &Path, arch: Option<String>) -> ExitCode {
 
 /// 실제 VirtualBox와 SSH를 사용하는 실행 환경
 fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
+    let hypervisor = hypervisor_present();
+    let keepalive = if hypervisor {
+        ssh::KEEPALIVE_MAX_HYPERVISOR
+    } else {
+        ssh::KEEPALIVE_MAX
+    };
     Ok(up::Env {
         vbox: vbox::Vbox {
             runner: vbox::VBoxManage::find()?,
@@ -309,7 +315,9 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             connect || !can_bind(p)
         }),
         wait_ssh: Box::new(|p, limit, alive| ssh::wait_login(p, limit, alive)),
-        connect: Box::new(|p| Ok(Box::new(ssh::Session::connect(p)?) as Box<dyn guest::Remote>)),
+        connect: Box::new(move |p| {
+            Ok(Box::new(ssh::Session::connect(p, keepalive)?) as Box<dyn guest::Remote>)
+        }),
         print: Box::new(|line| println!("{line}")),
         now: Box::new(|| {
             std::time::SystemTime::now()
@@ -319,7 +327,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         }),
         graceful_halt: std::time::Duration::from_secs(60),
         new_uuid: Box::new(new_uuid),
-        hypervisor: hypervisor_present(),
+        hypervisor,
         confirm: Box::new(|q| {
             use std::io::{IsTerminal, Write};
             if !std::io::stdin().is_terminal() {

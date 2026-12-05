@@ -231,6 +231,21 @@ pub fn configure_network(r: &mut dyn Remote, ip: Ipv4Addr, now: u64) -> Result<(
     Ok(())
 }
 
+/// 꽂은 CPU를 켠다(CPU 1번부터 `cpus - 1`번까지). 이 box(Ubuntu 24.04)는 CPU를 꽂아도 스스로 켜지 않는다
+/// (`ACPI: CPU1 has been hot-added`만 남는다). 꽂은 CPU의 sysfs 항목이 생길 때까지 30초까지 기다린다. 켠 뒤 켜진 CPU가
+/// 0번부터 `cpus - 1`번까지가 아니면 실패다
+pub fn online_cpus(r: &mut dyn Remote, cpus: u32) -> Result<(), String> {
+    let last = cpus.saturating_sub(1);
+    run(
+        r,
+        true,
+        &format!(
+            "for i in $(seq 1 {last}); do\n  c=/sys/devices/system/cpu/cpu$i\n  for t in $(seq 1 30); do [ -e $c/online ] && break; sleep 1; done\n  [ \"$(cat $c/online 2>/dev/null)\" = 1 ] || echo 1 > $c/online\ndone\n[ \"$(cat /sys/devices/system/cpu/online)\" = \"0-{last}\" ]"
+        ),
+    )
+    .map(|_| ())
+}
+
 /// 스크립트의 CRLF를 LF로 바꾼다. 파일 끝의 CR도 LF로 바꾼다.
 ///
 /// 베이그런트(`gsub(/\r\n?$/, "\n")`)는 다음 줄이 이어지는 CRLF를 LF 2개로 바꾼다. 그러면 줄 끝 `\`로 이어지는 명령이

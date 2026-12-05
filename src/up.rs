@@ -7,7 +7,7 @@ use crate::boxes::{self, BoxDir};
 use crate::guest::{self, Remote};
 use crate::lab::{self, Lab, Node};
 use crate::state::{NodeState, Provision, State};
-use crate::vbox::{Runner, Vbox, VmInfo, VmState};
+use crate::vbox::{self, Runner, Vbox, VmInfo, VmState};
 use std::collections::{BTreeMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -60,9 +60,9 @@ pub struct Env<R: Runner> {
 /// SSH 로그인을 기다리는 시간
 const SSH_LIMIT: Duration = Duration::from_secs(300);
 
-/// Windows 하이퍼바이저가 켜져 있을 때 알리는 문구. 이때 VirtualBox 7.2와 Windows 10에서 Ubuntu box의 부팅이 initramfs에서
-/// 멈추는 것을 확인했다(베이그런트도 같다)
-pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2 등)가 켜져 있어 VirtualBox가 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM 부팅이 멈출 수 있습니다. 부팅되지 않으면 'Windows 기능 켜기/끄기'에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼을 끄고 PC를 다시 시작하세요";
+/// Windows 하이퍼바이저가 켜져 있을 때 알리는 문구. 이때 VirtualBox 7.2와 Windows 10에서 CPU가 여러 개인 Ubuntu box의
+/// 부팅이 initramfs에서 멈추는 것을 확인했다(베이그런트도 같다). k8slab은 CPU 1개로 부팅한 뒤 늘린다([`hot_add_cpus`])
+pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2 등)가 켜져 있어 VirtualBox가 Hyper-V를 거쳐 VM을 실행합니다. 이때는 VM이 느리고 부팅이 멈출 수 있어 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘립니다. 그래도 부팅되지 않으면 'Windows 기능 켜기/끄기'에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼을 끄고 PC를 다시 시작하세요";
 
 /// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
 pub fn load_lab(dir: &Path) -> Result<Lab, String> {
@@ -651,6 +651,27 @@ fn boot<R: Runner>(
 ) -> Result<u16, String> {
     let settings = boot_settings(lab, node, nets, env.host_only_net);
     env.vbox.modify(&info.uuid, &settings)?;
+    let cpus = node.cpus.or(info.cpus).unwrap_or(1);
+    let one_cpu_boot = env.hypervisor && cpus > 1;
+    if one_cpu_boot {
+        // CPU 0번만 꽂고 부팅한다(아래 hot_add_cpus). 이미 빠진 CPU를 빼면 오류가 나므로 하나씩 빼고 오류는 넘어간다
+        env.vbox
+            .modify(&info.uuid, &["--cpu-hotplug".into(), "on".into()])?;
+        for i in 1..cpus {
+            let _ = env
+                .vbox
+                .modify(&info.uuid, &["--unplug-cpu".into(), i.to_string()]);
+        }
+    } else if cpus > 1 && vbox::cpu_hotplug(info) {
+        // 하이퍼바이저를 끈 뒤: 빠진 CPU를 다시 꽂고 핫플러그를 끈다(모든 CPU가 꽂혀 있어야 끌 수 있다)
+        for i in 1..cpus {
+            let _ = env
+                .vbox
+                .modify(&info.uuid, &["--plug-cpu".into(), i.to_string()]);
+        }
+        env.vbox
+            .modify(&info.uuid, &["--cpu-hotplug".into(), "off".into()])?;
+    }
     // 베이그런트의 sane_defaults처럼 따로 실행하고 실패해도 넘어간다(VirtualBox 버전에 따라 받지 않는 옵션일 수 있다)
     for opt in [["--rtcuseutc", "on"], ["--natdnsproxy1", "on"]] {
         let _ = env.vbox.modify(&info.uuid, &opt.map(String::from));
@@ -680,10 +701,31 @@ fn boot<R: Runner>(
         &info.uuid,
         &["--natpf1".into(), format!("ssh,tcp,{host_ip},{port},,22")],
     )?;
-    println!("==> {}: 부팅(SSH 127.0.0.1:{port})", node.name);
+    if one_cpu_boot {
+        println!(
+            "==> {}: 부팅(SSH 127.0.0.1:{port}, CPU 1개로 부팅한 뒤 {cpus}개로 늘립니다)",
+            node.name
+        );
+    } else {
+        println!("==> {}: 부팅(SSH 127.0.0.1:{port})", node.name);
+    }
     env.vbox.start(&info.uuid)?;
     wait(env, &info.uuid, port)?;
+    if one_cpu_boot {
+        hot_add_cpus(env, &info.uuid, port, cpus)
+            .map_err(|e| format!("{}: CPU를 {cpus}개로 늘리지 못했습니다: {e}", node.name))?;
+    }
     Ok(port)
+}
+
+/// Windows 하이퍼바이저가 켜져 있으면 VirtualBox 7.2가 APIC를 직접 흉내 내는데 이때 CPU 사이 인터럽트(IPI)가 제때 전달되지
+/// 않아 CPU가 여러 개인 VM이 부팅(initramfs)에서 멈출 수 있다. 그래서 CPU 1개로 부팅하고 SSH가 되면 나머지 CPU를 꽂아
+/// 켠다. `kubeadm`은 컨트롤 플레인에 CPU 2개를 요구하므로 프로비저닝 전에 늘린다
+fn hot_add_cpus<R: Runner>(env: &Env<R>, uuid: &str, port: u16, cpus: u32) -> Result<(), String> {
+    for i in 1..cpus {
+        env.vbox.plug_cpu(uuid, i)?;
+    }
+    guest::online_cpus(&mut *(env.connect)(port)?, cpus)
 }
 
 #[cfg(test)]
@@ -989,6 +1031,36 @@ mod tests {
         e.hypervisor = true;
         let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
         assert!(err.starts_with("300초가 지나도") && err.ends_with(HYPERVISOR_HINT));
+    }
+
+    #[test]
+    fn windows_hypervisor_boots_with_one_cpu_then_adds_the_rest() {
+        let (roots, dir) = setup("hotplug");
+        let fake = Fake::default();
+        let guest = GuestLog::default();
+        let (mut e, _) = env_with(&fake, roots, &[], false, &guest);
+        e.hypervisor = true;
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let log = fake.log.borrow().clone();
+        let at = |s: &str| {
+            log.iter()
+                .position(|l| l == s)
+                .unwrap_or_else(|| panic!("{s} 없음: {log:#?}"))
+        };
+        // CPU 2개인 cp: 핫플러그를 켜고 CPU 1번을 뺀 채 부팅하고, SSH가 된 뒤 꽂는다
+        let unplug = at("modifyvm uuid-cp-k8s(lab) --unplug-cpu 1");
+        assert!(at("modifyvm uuid-cp-k8s(lab) --cpu-hotplug on") < unplug);
+        assert!(unplug < at("startvm uuid-cp-k8s(lab) --type headless"));
+        assert!(
+            at("startvm uuid-cp-k8s(lab) --type headless")
+                < at("controlvm uuid-cp-k8s(lab) plugcpu 1")
+        );
+        assert_eq!(guest.count("/sys/devices/system/cpu/cpu$i"), 1);
+        assert!(guest.count("\"0-1\"") == 1);
+        // CPU 수를 정하지 않은 워커는 그대로 부팅한다
+        assert!(!fake.has("modifyvm uuid-w1-k8s(lab) --cpu-hotplug"));
+        assert!(!fake.has("controlvm uuid-w1-k8s(lab) plugcpu"));
     }
 
     #[test]

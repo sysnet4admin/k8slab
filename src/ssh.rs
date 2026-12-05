@@ -11,6 +11,14 @@ use std::time::{Duration, Instant};
 const USER: &str = "vagrant";
 const PASSWORD: &str = "vagrant";
 
+/// 응답 없는 keepalive를 몇 번까지 기다리는지(15초마다, 약 2분)
+pub const KEEPALIVE_MAX: usize = 8;
+
+/// Windows 하이퍼바이저가 켜져 있을 때(약 15분). VirtualBox가 Hyper-V를 거쳐 VM을 실행하면 CPU가 여러 개인 VM이 바쁠 때
+/// 게스트가 몇 분씩 멈췄다가 다시 돈다(VirtualBox 7.2.8에서 약 4분, 9분을 보았다). 그동안 sshd가 응답하지 못해도 연결을
+/// 끊지 않고 기다린다. 끊으면 프로비저닝 스크립트가 중간에 멈춘 채 남는다
+pub const KEEPALIVE_MAX_HYPERVISOR: usize = 60;
+
 struct Accept;
 
 impl client::Handler for Accept {
@@ -68,12 +76,13 @@ pub struct Session {
 
 impl Session {
     /// `127.0.0.1:port`에 vagrant 비밀번호로 로그인한다. 프로비저닝은 몇 분 동안 출력이 없을 수 있어 시간 제한 대신
-    /// keepalive로 연결이 살아 있는지 본다(15초마다, 8번 응답이 없으면 끊는다)
-    pub fn connect(port: u16) -> Result<Session, String> {
+    /// keepalive로 연결이 살아 있는지 본다(15초마다 보내고 `keepalive_max`번 응답이 없으면 끊는다. [`KEEPALIVE_MAX`],
+    /// [`KEEPALIVE_MAX_HYPERVISOR`])
+    pub fn connect(port: u16, keepalive_max: usize) -> Result<Session, String> {
         let rt = runtime()?;
         let config = Arc::new(client::Config {
             keepalive_interval: Some(Duration::from_secs(15)),
-            keepalive_max: 8,
+            keepalive_max,
             ..Default::default()
         });
         let handle = rt.block_on(async {

@@ -131,6 +131,24 @@ pub struct VmInfo {
     pub forwards: Vec<Forward>,
     /// VM 파일이 있는 폴더(`CfgFile`의 상위 폴더)
     pub dir: Option<PathBuf>,
+    /// VM 설정 파일(`CfgFile`, `.vbox`)
+    pub cfg: Option<PathBuf>,
+    /// 최대 CPU 수(`cpus`). CPU 핫플러그가 켜져 있으면 꽂힌 CPU 수와 다를 수 있다
+    pub cpus: Option<u32>,
+}
+
+/// VM의 CPU 핫플러그가 켜져 있는지. `showvminfo`에는 나오지 않아 설정 파일(`<CPU count="2" hotplug="true">`)에서 읽는다.
+/// 읽지 못하면 false
+pub fn cpu_hotplug(info: &VmInfo) -> bool {
+    info.cfg
+        .as_ref()
+        .and_then(|c| std::fs::read_to_string(c).ok())
+        .is_some_and(|s| cfg_cpu_hotplug(&s))
+}
+
+fn cfg_cpu_hotplug(cfg: &str) -> bool {
+    cfg.lines()
+        .any(|l| l.trim_start().starts_with("<CPU ") && l.contains("hotplug=\"true\""))
 }
 
 /// 호스트 전용 네트워크(macOS `hostonlynet`) 또는 어댑터(Windows `hostonlyif`)
@@ -367,6 +385,12 @@ impl<R: Runner> Vbox<R> {
         }
     }
 
+    /// 실행 중인 VM에 CPU를 꽂는다(CPU 핫플러그가 켜져 있어야 한다). 꽂은 것은 설정 파일에도 남는다
+    pub fn plug_cpu(&self, vm: &str, cpu: u32) -> Result<(), String> {
+        self.must(&["controlvm", vm, "plugcpu", &cpu.to_string()])
+            .map(|_| ())
+    }
+
     pub fn resume(&self, vm: &str) -> Result<(), String> {
         self.must(&["controlvm", vm, "resume"]).map(|_| ())
     }
@@ -459,6 +483,8 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
             state: VmState::Other("inaccessible".into()),
             forwards: Vec::new(),
             dir: None,
+            cfg: None,
+            cpus: None,
         });
     }
     let state = match get("VMState")?.as_str() {
@@ -485,16 +511,18 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
         }
     }
     // 값 안의 `\`는 `\\`로 나온다(Windows 경로)
-    let dir = m
+    let cfg = m
         .get("CfgFile")
-        .map(|f| PathBuf::from(f.replace("\\\\", "\\")))
-        .and_then(|f| f.parent().map(Path::to_path_buf));
+        .map(|f| PathBuf::from(f.replace("\\\\", "\\")));
+    let dir = cfg.as_ref().and_then(|f| f.parent().map(Path::to_path_buf));
     Ok(VmInfo {
         name: get("name")?,
         uuid: get("UUID")?,
         state,
         forwards,
         dir,
+        cfg,
+        cpus: m.get("cpus").and_then(|c| c.parse().ok()),
     })
 }
 
@@ -583,14 +611,28 @@ mod tests {
         assert_eq!(i.forwards.len(), 2);
         assert_eq!(i.forwards[0].host_port, 60010);
         assert_eq!(i.forwards[1].host_ip, "127.0.0.1");
-        assert_eq!(i.dir, None);
-        let i = parse_vm_info(&format!("{s}CfgFile=\"/vms/cp-k8s(x)/cp-k8s(x).vbox\"\n")).unwrap();
+        assert_eq!((i.dir.as_ref(), i.cpus), (None, None));
+        let i = parse_vm_info(&format!(
+            "{s}cpus=2\nCfgFile=\"/vms/cp-k8s(x)/cp-k8s(x).vbox\"\n"
+        ))
+        .unwrap();
         assert_eq!(i.dir, Some(PathBuf::from("/vms/cp-k8s(x)")));
+        assert_eq!(i.cpus, Some(2));
         if cfg!(windows) {
             let w = format!("{s}CfgFile=\"C:\\\\Users\\\\u\\\\VirtualBox VMs\\\\cp\\\\cp.vbox\"\n");
             let i = parse_vm_info(&w).unwrap();
             assert_eq!(i.dir, Some(PathBuf::from(r"C:\Users\u\VirtualBox VMs\cp")));
         }
+    }
+
+    #[test]
+    fn reads_cpu_hotplug_from_vm_file() {
+        let on = "<Hardware>\n      <CPU count=\"2\" hotplug=\"true\">\n        <CpuTree>\n          <Cpu id=\"0\"/>\n";
+        assert!(cfg_cpu_hotplug(on));
+        assert!(!cfg_cpu_hotplug("<Hardware>\n      <CPU count=\"2\">\n"));
+        assert!(!cpu_hotplug(
+            &parse_vm_info("name=\"a\"\nUUID=\"u\"\nVMState=\"poweroff\"\n").unwrap()
+        ));
     }
 
     #[test]

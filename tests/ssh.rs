@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 fn session() -> Option<Session> {
     let port: u16 = std::env::var("K8SLAB_SSH_TEST_PORT").ok()?.parse().ok()?;
-    Some(Session::connect(port).expect("sshd에 로그인하지 못했다"))
+    Some(Session::connect(port, k8slab::ssh::KEEPALIVE_MAX).expect("sshd에 로그인하지 못했다"))
 }
 
 /// 시험들이 같은 `/tmp/vagrant-shell`을 사용하므로 1개씩 실행한다

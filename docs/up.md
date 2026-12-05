@@ -244,6 +244,28 @@ Windows에서 호스트 전용 어댑터를 처음 만들 때는 VirtualBox가 �
 않으므로(`docs/commands.md` 정한 것 3) PC마다 처음 1번만 뜬다.
 
 Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2, 메모리 무결성 등)가 켜져 있으면 VirtualBox는 VT-x를 직접 사용하지 못하고
-Hyper-V를 거쳐(NEM) VM을 실행한다. VirtualBox 7.2와 Windows 10에서는 이때 Ubuntu box의 부팅이 initramfs에서 멈췄다(베이그런트도
-같다). 그래서 CPUID의 하이퍼바이저 비트로 이 상태를 알아내 부팅 전에 알리고, SSH 로그인을 기다리다 실패하면 끄는 방법을 오류에
-붙인다. 부팅을 막지는 않는다(Windows와 VirtualBox 버전에 따라 동작할 수 있다).
+Hyper-V를 거쳐(NEM) VM을 실행한다. k8slab은 CPUID의 하이퍼바이저 비트로 이 상태를 알아내 부팅 전에 알리고, SSH 로그인을 기다리다
+실패하면 끄는 방법을 오류에 붙인다. 부팅을 막지는 않는다.
+
+이때 VirtualBox 7.2.8은 APIC를 직접 흉내 내고(VBox.log의 `APIC emulation mode: VirtualBox`, x2APIC 없음) CPU 사이 인터럽트(IPI)가
+제때 전달되지 않는 때가 있다. 그러면 CPU가 여러 개인 VM에서 두 가지가 생긴다(Windows 10, i3-7100U에서 확인, 베이그런트도 같다).
+
+- 부팅이 initramfs(`Loading essential drivers`)에서 멈춘다. CPU 2개는 절반쯤 멈췄고 15분을 기다려도 풀리지 않았다. CPU 1개는
+  멈추지 않았다.
+- 부팅된 뒤에도 CPU가 모두 바쁘면 게스트가 몇 분씩 멈췄다가 다시 돈다(약 4분, 9분). 게스트 커널은 RCU stall을 남기고 멈춘 CPU는
+  `default_send_IPI_single_phys`에서 IPI 전송이 끝나기를 기다리고 있었다. 그동안 sshd가 응답하지 못해 프로비저닝 SSH 연결이
+  끊긴다. 베이그런트(net-ssh)는 응답 없는 시간이 약 15~20초면 끊고(`connect_timeout` 15초의 `timeout waiting for next packet`,
+  5초마다 보내는 keepalive를 3번 넘게 놓치면 `Timeout, server not responding`) k8slab은 약 2분이면 끊었다.
+
+그래서 하이퍼바이저가 켜져 있으면 두 가지를 다르게 한다.
+
+1. CPU가 2개 이상인 노드는 부팅할 때마다 CPU 핫플러그를 켜고 CPU 0번만 꽂은 채 부팅한다(`--cpu-hotplug on`, `--unplug-cpu`).
+   SSH 로그인이 되면 `controlvm plugcpu`로 나머지 CPU를 꽂고 게스트에서 켠 뒤(box의 Ubuntu는 꽂힌 CPU를 스스로 켜지 않는다)
+   켜진 CPU가 모두인지 확인하고 넘어간다. `kubeadm`이 컨트롤 플레인에 CPU 2개를 요구하므로 프로비저닝 전에 늘린다. `plugcpu`는
+   설정 파일에 남으므로 다음 부팅 전에 다시 뺀다. 이미 빠진 CPU를 빼면 VirtualBox가 오류를 내므로 CPU마다 따로 빼고 오류는
+   넘어간다. 하이퍼바이저를 끈 PC에서 핫플러그가 켜진 VM을 부팅할 때는 CPU를 모두 꽂고 핫플러그를 끈다(핫플러그 상태는
+   `showvminfo`에 나오지 않아 VM 설정 파일에서 읽는다).
+2. 프로비저닝 SSH 연결의 keepalive 허용 횟수를 8번(약 2분)에서 60번(약 15분)으로 늘린다. 부팅된 뒤의 멈춤은 풀리므로 끊지 않고
+   기다린다.
+
+게스트가 스스로 재부팅하면(`reboot`) 꽂힌 CPU가 그대로라 CPU 여러 개로 부팅한다. 실습 스크립트에는 재부팅이 없어 다루지 않는다.

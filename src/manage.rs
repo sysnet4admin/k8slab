@@ -254,6 +254,7 @@ pub fn snapshot_restore<R: Runner>(
 ) -> Result<(), String> {
     let (names, snap) = split_args(args)?;
     let state = State::load(dir)?;
+    let mut restored = Vec::new();
     for node in up::select(lab, &names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
             return Err(format!(
@@ -268,17 +269,19 @@ pub fn snapshot_restore<R: Runner>(
         halt_vm(env, node, &info, true)?;
         println!("==> {}: 스냅숏으로 되돌립니다: {snap}", node.name);
         env.vbox.restore_snapshot(&info.uuid, &snap)?;
-        if start {
-            up::up(
-                env,
-                dir,
-                lab,
-                &Options {
-                    names: vec![node.name.clone()],
-                    no_provision,
-                },
-            )?;
-        }
+        restored.push(node.name.clone());
+    }
+    // 모두 되돌린 뒤 `up` 1번으로 시작한다. 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인을 노드마다 묻는다
+    if start && !restored.is_empty() {
+        up::up(
+            env,
+            dir,
+            lab,
+            &Options {
+                names: restored,
+                no_provision,
+            },
+        )?;
     }
     Ok(())
 }
@@ -427,6 +430,22 @@ mod tests {
         // 다시 up하면 새로 만든다
         up::up(&e, &dir, &lab, &Options::default()).unwrap();
         assert_eq!(fake.vms.borrow().len(), 4);
+    }
+
+    #[test]
+    fn snapshot_restore_asks_about_windows_hypervisor_once() {
+        let (fake, roots, dir, lab) = running("snap-hyperv");
+        let (mut e, _) = env(&fake, roots, &[], true);
+        snapshot_save(&e, &dir, &lab, &["s".to_string()], false).unwrap();
+        e.hypervisor = true;
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let a = asked.clone();
+        e.ask_continue = Box::new(move |_| {
+            a.set(a.get() + 1);
+            true
+        });
+        snapshot_restore(&e, &dir, &lab, &["s".to_string()], true, true).unwrap();
+        assert_eq!(asked.get(), 1);
     }
 
     #[test]

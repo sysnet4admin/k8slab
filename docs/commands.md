@@ -84,7 +84,7 @@ w1-k8s-1.35.0             not created (virtualbox)
 - `snapshot save [VM] <이름> [-f]`: VM이 없으면 알리고 넘어간다. 같은 이름이 있으면 `-f`일 때 지우고 다시 만들고 아니면 멈춘다.
   `snapshot <UUID> take <이름>`(실행 중이면 메모리 상태도 들어간다).
 - `snapshot restore [VM] <이름> [--no-provision] [--no-start]`: 그 이름이 없으면 멈춘다. `halt -f`와 같이 종료하고(저장 상태를 버리고
-  gurumeditation도 전원을 끊는다) `snapshot <UUID> restore <이름>`. `--no-start`가 아니면 `up`과 같이 시작한다. 실행 중에 만든 스냅숏은 저장됨 상태로 돌아오므로 다시 시작만 한다.
+  gurumeditation도 전원을 끊는다) `snapshot <UUID> restore <이름>`. `--no-start`가 아니면 모든 VM을 되돌린 뒤 `up` 1번으로 시작한다(베이그런트는 VM마다 되돌리고 시작한다). 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인(`docs/up.md`)을 노드마다 묻기 때문이다. 실행 중에 만든 스냅숏은 저장됨 상태로 돌아오므로 다시 시작만 한다.
   프로비저닝은 `up`처럼 아직 하지 않은 노드만 한다(상태 파일은 스냅숏에 포함되지 않는다. 베이그런트의 sentinel도 같다).
 - `snapshot list [VM]`: VM마다 `==> <노드>:` 다음 줄부터 스냅숏 이름(이름순). 없으면 `No snapshots have been taken yet!`과 같은 뜻의
   한국어 문구.

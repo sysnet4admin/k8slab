@@ -691,8 +691,32 @@ pub fn ssh_port_of(info: &VmInfo) -> Option<u16> {
 
 /// SSH 로그인을 기다린다. 기다리는 동안 VM이 꺼지면 바로 멈춘다. Windows 하이퍼바이저가 켜져 있으면 실패에 그 안내를 붙인다
 pub fn wait<R: Runner>(env: &Env<R>, uuid: &str, port: u16) -> Result<(), String> {
-    let alive = || matches!(env.vbox.info(uuid), Ok(Some(i)) if i.state == VmState::Running);
+    // 확실히 꺼졌을 때만 멈춘다. VM이 바쁠 때 showvminfo가 잠깐 실패하는데("The object is not ready", E_ACCESSDENIED)
+    // 이를 꺼짐으로 보면 부팅 중인 VM을 두고 멈춘다(Windows 하이퍼바이저가 켜진 PC에서 워커 부팅 22초 만에 1번). 실패하면
+    // 다음 확인에서 다시 묻는다
+    // 멈출 때 오류에 읽은 상태를 붙여 원인을 알 수 있게 한다
+    let seen = std::cell::RefCell::new(String::new());
+    let alive = || match env.vbox.info(uuid) {
+        Ok(Some(i)) => {
+            *seen.borrow_mut() = i.state.as_str().to_string();
+            !matches!(
+                i.state.as_str(),
+                "poweroff" | "aborted" | "saved" | "gurumeditation"
+            )
+        }
+        Ok(None) => {
+            *seen.borrow_mut() = "VM 없음".into();
+            false
+        }
+        Err(_) => true,
+    };
     (env.wait_ssh)(port, SSH_LIMIT, &alive).map_err(|e| {
+        let e = match seen.borrow().as_str() {
+            s @ ("poweroff" | "aborted" | "saved" | "gurumeditation" | "VM 없음") => {
+                format!("{e}(VM 상태: {s})")
+            }
+            _ => e,
+        };
         if env.hypervisor {
             format!("{e}\n{HYPERVISOR_HINT}")
         } else {
@@ -1080,6 +1104,22 @@ mod tests {
         let (e, _) = env(&fake, roots, &[], false);
         assert!(up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).is_err());
         assert!(fake.has("hostonlyif remove VirtualBox Host-Only Ethernet Adapter #2"));
+    }
+
+    #[test]
+    fn showvminfo_failing_for_a_moment_does_not_stop_ssh_wait() {
+        let (roots, _) = setup("flaky-info");
+        let fake = Fake::default();
+        fake.add_vm("cp-k8s(lab)", "running", &[]);
+        let (mut e, _) = env(&fake, roots, &[], false);
+        e.wait_ssh = Box::new(|_, _, alive| if alive() { Ok(()) } else { Err("꺼짐".into()) });
+        fake.not_ready.set(1);
+        wait(&e, "uuid-cp-k8s(lab)", 60010).unwrap();
+        fake.set_state("cp-k8s(lab)", "aborted");
+        assert_eq!(
+            wait(&e, "uuid-cp-k8s(lab)", 60010).unwrap_err(),
+            "꺼짐(VM 상태: aborted)"
+        );
     }
 
     #[test]

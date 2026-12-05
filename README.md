@@ -68,7 +68,8 @@ $env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1
   그대로 진행하면 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다립니다. 권장 상태로 바꾸려면
   "Windows 기능 켜기/끄기"에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제하고(메모리 무결성은
   Windows 보안 > 장치 보안 > 코어 격리에서 끕니다) PC를 다시 시작합니다. WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야
-  동작합니다.
+  동작합니다. 이 상태에서는 CPU가 2개 이상인 VM 안에서 `reboot`하지 말고 `k8slab halt` 뒤 `k8slab up`을 사용하세요. VM이 다시
+  부팅하다 멈추거나 VirtualBox의 VM 프로세스가 끝나 버립니다.
 
 ## 명령
 

@@ -282,4 +282,6 @@ VM 안에서 reboot하지 말고 `halt`, `up`을 쓰도록 안내한다(README, 
 
 SSH 로그인을 기다리는 동안 VM이 꺼졌는지 `showvminfo`로 본다. 꺼짐, 중단, 저장됨, gurumeditation을 읽었을 때만 멈추고 조회 실패와 그
 밖의 상태는 다음 확인에서 다시 묻는다. 하이퍼바이저가 켜진 PC에서 부팅 22초 만에 실행 중인 워커를 두고 "VM이 꺼졌습니다"로 멈춘 일이
-1번 있었다(조회 실패였는지 다른 상태로 읽혔는지는 모른다). 멈출 때는 읽은 상태를 오류에 붙인다.
+1번 있었다. 1초마다 `showvminfo`를 따로 실행해 보니 VM을 시작한 직후 몇 초 동안 "An unexpected process has tried to lock the
+machine ... while only the process started by LaunchVMProcess is allowed"나 "The object is not ready"(둘 다 E_ACCESSDENIED)로
+실패했다(4노드 `up` 3번에서 VM 시작마다 1~4번, 상태가 이미 `running`일 때도). 멈출 때는 읽은 상태를 오류에 붙인다.

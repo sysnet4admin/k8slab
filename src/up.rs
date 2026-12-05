@@ -413,6 +413,8 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
 
     // 4. 노드마다 만들고 부팅하고 프로비저닝한다. 워커의 join은 컨트롤 플레인이 끝나 있어야 하므로 1대씩 끝까지 한다
     let mut taken: HashSet<u16> = HashSet::new();
+    // CPU를 부팅 뒤에 꽂은 노드. 끝에 VM 안에서 reboot하지 않도록 알린다
+    let mut hot_added: Vec<&str> = Vec::new();
     for (node, vm_name, info) in found {
         let info = match info {
             Some(i) => i,
@@ -421,6 +423,9 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                 create(env, dir, &mut state, node, &vm_name, base_vm, b)?
             }
         };
+        if env.hypervisor && node.cpus.or(info.cpus).unwrap_or(1) > 1 {
+            hot_added.push(&node.name);
+        }
         let provision = state
             .nodes
             .get(&node.name)
@@ -487,7 +492,19 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
             );
         }
     }
+    if !hot_added.is_empty() {
+        println!("{}", reboot_notice(&hot_added));
+    }
     Ok(())
+}
+
+/// Windows 하이퍼바이저가 켜진 PC에서 CPU를 부팅 뒤에 꽂은 VM은 게스트가 스스로 재부팅하면 CPU가 모두 꽂힌 채 부팅해 멈추거나
+/// VM 프로세스가 끝난다(`docs/up.md`). 실습을 시작하기 직전에 보이도록 `up` 끝에 알린다
+fn reboot_notice(nodes: &[&str]) -> String {
+    format!(
+        "알림: Windows 하이퍼바이저가 켜져 있어 {}의 CPU를 부팅한 뒤에 늘렸습니다. 이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다. VM을 다시 시작하려면 reboot 대신 k8slab halt 뒤 k8slab up을 실행하세요",
+        nodes.join(", ")
+    )
 }
 
 /// 프로비저닝 파일이 모두 있는지 VM을 건드리기 전에 확인한다. 베이그런트도 설정 검사(ConfigValidate)에서 셸 스크립트와
@@ -1204,6 +1221,10 @@ mod tests {
         );
         assert_eq!(guest.count("/sys/devices/system/cpu/cpu$i"), 1);
         assert!(guest.count("\"0-1\"") == 1);
+        assert_eq!(
+            reboot_notice(&["cp-k8s"]),
+            "알림: Windows 하이퍼바이저가 켜져 있어 cp-k8s의 CPU를 부팅한 뒤에 늘렸습니다. 이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다. VM을 다시 시작하려면 reboot 대신 k8slab halt 뒤 k8slab up을 실행하세요"
+        );
         // CPU 수를 정하지 않은 워커는 그대로 부팅한다
         assert!(!fake.has("modifyvm uuid-w1-k8s(lab) --cpu-hotplug"));
         assert!(!fake.has("controlvm uuid-w1-k8s(lab) plugcpu"));

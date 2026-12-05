@@ -77,10 +77,10 @@ pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 �
 /// Windows 하이퍼바이저를 켜는 설정. PowerShell 출력의 이름과 보여 줄 이름이다. 권장 값은 모두 꺼짐이다
 pub const HOST_SETTINGS: [(&str, &str); 6] = [
     ("Microsoft-Hyper-V-All", "Hyper-V"),
-    ("VirtualMachinePlatform", "가상 머신 플랫폼(WSL2, Docker Desktop이 사용)"),
+    ("VirtualMachinePlatform", "가상 머신 플랫폼"),
     ("HypervisorPlatform", "Windows 하이퍼바이저 플랫폼"),
     ("Containers-DisposableClientVM", "Windows 샌드박스"),
-    ("HypervisorEnforcedCodeIntegrity", "메모리 무결성(코어 격리)"),
+    ("HypervisorEnforcedCodeIntegrity", "메모리 무결성"),
     ("CredentialGuard", "Credential Guard"),
 ];
 
@@ -103,21 +103,70 @@ pub fn parse_host_settings(out: &str) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
-/// Windows 하이퍼바이저가 켜져 있을 때 하이퍼바이저를 켜는 설정의 권장 값과 지금 값을 보여 주고 그대로 진행할지 묻는다
+/// 터미널에서 차지하는 칸 수. 한글과 한자, 전각 문자는 2칸이다. 안내 문구를 80칸 안으로 맞추고 표를 정렬할 때 쓴다
+fn display_width(s: &str) -> usize {
+    s.chars()
+        .map(|c| match c as u32 {
+            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6 => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
+/// 오른쪽을 공백으로 채워 `width`칸으로 맞춘다
+fn pad(s: &str, width: usize) -> String {
+    format!("{s}{}", " ".repeat(width.saturating_sub(display_width(s))))
+}
+
+/// Windows 하이퍼바이저가 켜져 있을 때 보여 줄 안내. 설정마다 지금 값과 권장 값을 표로 보여 주고, 그대로 진행하면 어떻게 되는지와
+/// 권장 상태로 바꾸는 방법을 절로 나눈다(apt, terraform처럼 질문은 빈 줄 뒤에 따로 묻는다). 줄은 80칸 안으로 둔다
+pub fn hypervisor_notice(settings: &[(&str, bool)]) -> String {
+    let mut l: Vec<String> = vec!["==> 확인: Windows 하이퍼바이저가 켜져 있습니다".into(), String::new()];
+    if settings.is_empty() {
+        l.push("    어느 설정이 하이퍼바이저를 켰는지 읽지 못했습니다.".into());
+    } else {
+        let w = settings
+            .iter()
+            .map(|(n, _)| display_width(n))
+            .max()
+            .unwrap_or(0)
+            .max(display_width("설정"));
+        l.push(format!("    {}  지금    권장", pad("설정", w)));
+        for (name, on) in settings {
+            l.push(format!(
+                "    {}  {}    꺼짐",
+                pad(name, w),
+                if *on { "켜짐" } else { "꺼짐" }
+            ));
+        }
+    }
+    l.push(String::new());
+    l.push("    그대로 진행하면".into());
+    l.push("      - VM이 느립니다(강의 4노드 약 15~18분, 권장 상태 약 13분).".into());
+    l.push("      - CPU가 2개 이상인 VM은 CPU 1개로 부팅한 뒤 늘립니다.".into());
+    l.push(String::new());
+    l.push("    권장 상태로 바꾸려면".into());
+    let on = |n: &str| settings.iter().any(|(x, o)| *x == n && *o);
+    if !settings.is_empty() && !settings.iter().any(|(_, o)| *o) {
+        l.push("      켜진 설정을 찾지 못했습니다. bcdedit의 hypervisorlaunchtype 같은".into());
+        l.push("      다른 설정이 하이퍼바이저를 켰을 수 있습니다.".into());
+    } else {
+        l.push("      'Windows 기능 켜기/끄기'에서 켜진 설정을 끄고 PC를 다시 시작하세요.".into());
+    }
+    if on("메모리 무결성") {
+        l.push("      메모리 무결성은 'Windows 보안 > 장치 보안 > 코어 격리'에서 끕니다.".into());
+    }
+    if on("Credential Guard") {
+        l.push("      Credential Guard는 그룹 정책이나 레지스트리로 끕니다.".into());
+    }
+    l.push("      WSL2나 Docker Desktop을 쓰면 가상 머신 플랫폼은 끌 수 없습니다.".into());
+    l.join("\n")
+}
+
+/// Windows 하이퍼바이저가 켜져 있을 때 [`hypervisor_notice`]를 보여 주고 그대로 진행할지 묻는다
 fn confirm_hypervisor<R: Runner>(env: &Env<R>) -> Result<(), String> {
-    let settings = (env.host_settings)();
-    let mut msg =
-        String::from("==> 확인: Windows 하이퍼바이저가 켜져 있습니다. 권장 상태는 아래 설정이 모두 꺼진 것입니다");
-    for (name, on) in &settings {
-        let now = if *on { "켜짐 (권장: 꺼짐)" } else { "꺼짐" };
-        msg.push_str(&format!("\n    {name}: {now}"));
-    }
-    if !settings.iter().any(|(_, on)| *on) {
-        msg.push_str("\n    켜진 설정을 찾지 못했습니다. bcdedit의 hypervisorlaunchtype 같은 다른 설정이 하이퍼바이저를 켰을 수 있습니다");
-    }
-    msg.push_str("\n    이 상태에서는 VirtualBox가 Hyper-V를 거쳐 VM을 실행해 VM이 느리고 부팅이나 프로비저닝 도중 몇 분씩 멈출 수 있습니다. k8slab은 CPU가 여러 개인 VM을 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다리므로 그대로 진행할 수 있습니다");
-    msg.push_str("\n    권장 상태로 바꾸려면 켜진 설정을 끄고 PC를 다시 시작하세요('Windows 기능 켜기/끄기', 메모리 무결성은 'Windows 보안 > 장치 보안 > 코어 격리'). WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야 동작합니다");
-    if (env.ask_continue)(&msg) {
+    if (env.ask_continue)(&hypervisor_notice(&(env.host_settings)())) {
         Ok(())
     } else {
         Err("진행하지 않았습니다. 설정을 바꾸고 PC를 다시 시작한 뒤 `k8slab up`을 실행하세요".into())
@@ -499,12 +548,25 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
 }
 
 /// Windows 하이퍼바이저가 켜진 PC에서 CPU를 부팅 뒤에 꽂은 VM은 게스트가 스스로 재부팅하면 CPU가 모두 꽂힌 채 부팅해 멈추거나
-/// VM 프로세스가 끝난다(`docs/up.md`). 실습을 시작하기 직전에 보이도록 `up` 끝에 알린다
+/// VM 프로세스가 끝난다(`docs/up.md`). 실습을 시작하기 직전에 보이도록 `up` 끝에 Homebrew의 Caveats처럼 따로 알리고, 실행할
+/// 명령은 들여쓴 줄로 보여 준다
 fn reboot_notice(nodes: &[&str]) -> String {
-    format!(
-        "알림: Windows 하이퍼바이저가 켜져 있어 {}의 CPU를 부팅한 뒤에 늘렸습니다. 이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다. VM을 다시 시작하려면 reboot 대신 k8slab halt 뒤 k8slab up을 실행하세요",
-        nodes.join(", ")
-    )
+    let names = nodes.join(" ");
+    [
+        String::new(),
+        "==> 알아 둘 점".into(),
+        String::new(),
+        format!(
+            "    하이퍼바이저가 켜져 있어 {}의 CPU를 부팅한 뒤에 늘렸습니다.",
+            nodes.join(", ")
+        ),
+        "    이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다.".into(),
+        "    VM을 다시 시작하려면 reboot 대신 아래를 실행하세요.".into(),
+        String::new(),
+        format!("      k8slab halt {names}"),
+        format!("      k8slab up {names}"),
+    ]
+    .join("\n")
 }
 
 /// 프로비저닝 파일이 모두 있는지 VM을 건드리기 전에 확인한다. 베이그런트도 설정 검사(ConfigValidate)에서 셸 스크립트와
@@ -1172,15 +1234,17 @@ mod tests {
         let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
         assert!(err.starts_with("진행하지 않았습니다"), "{err}");
         let text = shown.borrow().clone();
-        // HOST_SETTINGS 순서로, 없는 설정(Hyper-V 등)은 빼고 보여 준다
+        // HOST_SETTINGS 순서로, 없는 설정(Hyper-V 등)은 빼고 표로 맞춰 보여 준다
         assert!(text.contains(
-            "    가상 머신 플랫폼(WSL2, Docker Desktop이 사용): 켜짐 (권장: 꺼짐)\n    Windows 하이퍼바이저 플랫폼: 꺼짐\n    Credential Guard: 꺼짐\n"
+            "    설정                         지금    권장\n    가상 머신 플랫폼             켜짐    꺼짐\n    Windows 하이퍼바이저 플랫폼  꺼짐    꺼짐\n    Credential Guard             꺼짐    꺼짐\n"
         ), "{text}");
-        assert!(!text.contains("Hyper-V:") && !text.contains("찾지 못했습니다"));
+        assert!(!text.contains("Hyper-V ") && !text.contains("찾지 못했습니다"));
         // 묻기 전에는 네트워크, box, VM을 건드리지 않는다
         assert!(!fake.has("hostonlyif") && !fake.has("import") && !fake.has("clonevm"));
 
-        // 켜진 설정을 찾지 못해도 묻고, 진행하면 그대로 부팅한다
+        // 켜진 설정을 찾지 못하면 다른 설정일 수 있다고 알린다
+        assert!(hypervisor_notice(&[("가상 머신 플랫폼", false)]).contains("찾지 못했습니다"));
+        // 설정을 읽지 못해도 묻고, 진행하면 그대로 부팅한다
         e.host_settings = Box::new(Vec::new);
         let s = shown.clone();
         e.ask_continue = Box::new(move |m| {
@@ -1188,12 +1252,28 @@ mod tests {
             true
         });
         up(&e, &dir, &lab, &only("cp-k8s")).unwrap();
-        assert!(shown.borrow().contains("찾지 못했습니다"));
+        assert!(shown.borrow().contains("읽지 못했습니다"));
         assert!(fake.has("startvm uuid-cp-k8s(lab) --type headless"));
 
         // 실행 중인 VM만 있으면 묻지 않는다
         e.ask_continue = Box::new(|_| panic!("부팅할 VM이 없으면 묻지 않습니다"));
         up(&e, &dir, &lab, &only("cp-k8s")).unwrap();
+    }
+
+    #[test]
+    fn notices_fit_in_80_columns() {
+        let all: Vec<(&str, bool)> = HOST_SETTINGS.iter().map(|(_, n)| (*n, true)).collect();
+        for text in [
+            hypervisor_notice(&all),
+            hypervisor_notice(&[("가상 머신 플랫폼", false)]),
+            hypervisor_notice(&[]),
+            reboot_notice(&["cp-k8s-1.35.0"]),
+        ] {
+            for line in text.lines() {
+                assert!(display_width(line) <= 80, "{} 칸: {line}", display_width(line));
+            }
+        }
+        assert_eq!(display_width("가상 머신 플랫폼"), 16);
     }
 
     #[test]
@@ -1221,10 +1301,9 @@ mod tests {
         );
         assert_eq!(guest.count("/sys/devices/system/cpu/cpu$i"), 1);
         assert!(guest.count("\"0-1\"") == 1);
-        assert_eq!(
-            reboot_notice(&["cp-k8s"]),
-            "알림: Windows 하이퍼바이저가 켜져 있어 cp-k8s의 CPU를 부팅한 뒤에 늘렸습니다. 이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다. VM을 다시 시작하려면 reboot 대신 k8slab halt 뒤 k8slab up을 실행하세요"
-        );
+        assert!(reboot_notice(&["cp-k8s"]).ends_with(
+            "VM을 다시 시작하려면 reboot 대신 아래를 실행하세요.\n\n      k8slab halt cp-k8s\n      k8slab up cp-k8s"
+        ));
         // CPU 수를 정하지 않은 워커는 그대로 부팅한다
         assert!(!fake.has("modifyvm uuid-w1-k8s(lab) --cpu-hotplug"));
         assert!(!fake.has("controlvm uuid-w1-k8s(lab) plugcpu"));

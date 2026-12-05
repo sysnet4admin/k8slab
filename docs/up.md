@@ -253,7 +253,9 @@ Windows 샌드박스, 메모리 무결성, Credential Guard)마다 권장 값(�
 속도로 돌므로 어느 설정이 켰는지 보여 주어 수강생이 고를 수 있게 한다. WSL2와 Docker Desktop을 쓰는 수강생은 가상 머신 플랫폼을 끌
 수 없다. 설정은 하이퍼바이저가 켜져 있을 때만 PowerShell로 읽는다(Windows 기능은 `Win32_OptionalFeature`, 메모리 무결성과 Credential
 Guard는 `DeviceGuard\Scenarios` 레지스트리. 관리자 권한 없이 약 1.5초). 켜진 설정을 찾지 못하면 bcdedit의 `hypervisorlaunchtype`
-같은 다른 설정일 수 있다고 알린다. 입력이 터미널이 아니면(스크립트에서 실행) 묻지 않고 진행한다.
+같은 다른 설정일 수 있다고 알린다. 입력이 터미널이 아니면(스크립트에서 실행) 묻지 않고 진행한다. 안내는 apt, terraform처럼 표(설정, 지금, 권장)와 "그대로 진행하면", "권장 상태로 바꾸려면"
+절을 빈 줄로 나누고 질문은 빈 줄 뒤에 따로 둔다. 줄은 80칸(한글 2칸) 안으로 두고 시험으로 확인한다. `up`이 끝날 때의 reboot 안내도
+Homebrew의 Caveats처럼 "==> 알아 둘 점"으로 따로 보여 주고 실행할 명령을 들여쓴 줄로 보여 준다(0.1.2).
 
 이때 VirtualBox 7.2.8은 APIC를 직접 흉내 내고(VBox.log의 `APIC emulation mode: VirtualBox`, x2APIC 없음) CPU 사이 인터럽트(IPI)가
 제때 전달되지 않는 때가 있다. 그러면 CPU가 여러 개인 VM에서 두 가지가 생긴다(Windows 10, i3-7100U에서 확인, 베이그런트도 같다).

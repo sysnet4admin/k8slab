@@ -332,14 +332,17 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         ask_continue: Box::new(|msg| {
             use std::io::{IsTerminal, Write};
             println!("{msg}");
+            println!();
             if !std::io::stdin().is_terminal() {
-                println!("    입력이 터미널이 아니라 묻지 않고 진행합니다");
+                println!("입력이 터미널이 아니라 묻지 않고 진행합니다.
+");
                 return true;
             }
             print!("그대로 진행하시겠습니까? [Y/n] ");
             let _ = std::io::stdout().flush();
             let mut a = String::new();
             let _ = std::io::stdin().read_line(&mut a);
+            println!();
             !matches!(a.trim(), "n" | "N" | "no" | "NO")
         }),
         confirm: Box::new(|q| {

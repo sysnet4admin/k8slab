@@ -63,9 +63,12 @@ $env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1
   (VirtualBox Interface, Oracle America, Inc.) 창을 2번 띄웁니다. 어댑터를 만들 때와 IP를 정할 때입니다. 두 번 모두 "예"를
   누릅니다. 어댑터는 남아 있으므로 다음부터는 뜨지 않습니다.
 - Hyper-V, 가상 머신 플랫폼(WSL2), Windows 하이퍼바이저 플랫폼, 메모리 무결성 중 하나라도 켜져 있으면 Windows 하이퍼바이저가
-  돌고 VirtualBox는 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM 부팅이 멈출 수 있습니다. k8slab은 이 상태를 알아내 부팅 전에
-  알립니다. 부팅되지 않으면 "Windows 기능 켜기/끄기"에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제하고
-  (메모리 무결성은 Windows 보안 > 장치 보안 > 코어 격리에서 끕니다) PC를 다시 시작합니다. 베이그런트를 사용할 때와 같은 설정입니다.
+  돌고 VirtualBox는 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM이 느리고 부팅이나 프로비저닝 도중 몇 분씩 멈출 수 있습니다.
+  k8slab은 이 상태를 알아내 부팅 전에 설정마다 권장 값(꺼짐)과 지금 값을 보여 주고 그대로 진행할지 묻습니다(Enter는 진행).
+  그대로 진행하면 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다립니다. 권장 상태로 바꾸려면
+  "Windows 기능 켜기/끄기"에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제하고(메모리 무결성은
+  Windows 보안 > 장치 보안 > 코어 격리에서 끕니다) PC를 다시 시작합니다. WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야
+  동작합니다.
 
 ## 명령
 

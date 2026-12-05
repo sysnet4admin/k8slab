@@ -244,8 +244,16 @@ Windows에서 호스트 전용 어댑터를 처음 만들 때는 VirtualBox가 �
 않으므로(`docs/commands.md` 정한 것 3) PC마다 처음 1번만 뜬다.
 
 Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2, 메모리 무결성 등)가 켜져 있으면 VirtualBox는 VT-x를 직접 사용하지 못하고
-Hyper-V를 거쳐(NEM) VM을 실행한다. k8slab은 CPUID의 하이퍼바이저 비트로 이 상태를 알아내 부팅 전에 알리고, SSH 로그인을 기다리다
-실패하면 끄는 방법을 오류에 붙인다. 부팅을 막지는 않는다.
+Hyper-V를 거쳐(NEM) VM을 실행한다. k8slab은 CPUID의 하이퍼바이저 비트로 이 상태를 알아내고, SSH 로그인을 기다리다 실패하면 끄는
+방법을 오류에 붙인다.
+
+부팅할 VM이 있으면 네트워크와 box를 건드리기 전에 하이퍼바이저를 켜는 설정(Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼,
+Windows 샌드박스, 메모리 무결성, Credential Guard)마다 권장 값(꺼짐)과 지금 값을 보여 주고 그대로 진행할지 묻는다(`[Y/n]`, Enter는
+진행). 아래 두 가지로 이 상태에서도 끝까지 가므로 진행을 기본으로 둔다. 다만 느리고(강의 4노드 15~18분, 꺼진 PC 약 13분) 끄면 원래
+속도로 돌므로 어느 설정이 켰는지 보여 주어 수강생이 고를 수 있게 한다. WSL2와 Docker Desktop을 쓰는 수강생은 가상 머신 플랫폼을 끌
+수 없다. 설정은 하이퍼바이저가 켜져 있을 때만 PowerShell로 읽는다(Windows 기능은 `Win32_OptionalFeature`, 메모리 무결성과 Credential
+Guard는 `DeviceGuard\Scenarios` 레지스트리. 관리자 권한 없이 약 1.5초). 켜진 설정을 찾지 못하면 bcdedit의 `hypervisorlaunchtype`
+같은 다른 설정일 수 있다고 알린다. 입력이 터미널이 아니면(스크립트에서 실행) 묻지 않고 진행한다.
 
 이때 VirtualBox 7.2.8은 APIC를 직접 흉내 내고(VBox.log의 `APIC emulation mode: VirtualBox`, x2APIC 없음) CPU 사이 인터럽트(IPI)가
 제때 전달되지 않는 때가 있다. 그러면 CPU가 여러 개인 VM에서 두 가지가 생긴다(Windows 10, i3-7100U에서 확인, 베이그런트도 같다).

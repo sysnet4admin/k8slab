@@ -30,6 +30,12 @@ pub type Connect = Box<dyn Fn(u16) -> Result<Box<dyn Remote>, String>>;
 /// 질문을 보여 주고 답이 y인지 돌려준다
 pub type Confirm = Box<dyn Fn(&str) -> Result<bool, String>>;
 
+/// Windows 하이퍼바이저를 켜는 설정과 지금 켜져 있는지. 읽지 못한 설정은 빠진다
+pub type HostSettings = Box<dyn Fn() -> Vec<(&'static str, bool)>>;
+
+/// 안내를 보여 주고 그대로 진행할지 묻는다. 입력이 터미널이 아니면 묻지 않고 진행한다(true)
+pub type AskContinue = Box<dyn Fn(&str) -> bool>;
+
 /// 실행 환경(VBoxManage, 포트 확인, SSH 대기). 시험에서는 가짜로 바꾼다
 pub struct Env<R: Runner> {
     pub vbox: Vbox<R>,
@@ -55,6 +61,10 @@ pub struct Env<R: Runner> {
     pub new_uuid: Box<dyn Fn(&str) -> String>,
     /// Windows 하이퍼바이저가 켜져 있는지. 켜져 있으면 VirtualBox가 Hyper-V를 거쳐(NEM) VM을 실행한다
     pub hypervisor: bool,
+    /// 하이퍼바이저가 켜져 있을 때 어느 설정이 켰는지 읽는다
+    pub host_settings: HostSettings,
+    /// 하이퍼바이저가 켜져 있을 때 그대로 진행할지 묻는다
+    pub ask_continue: AskContinue,
 }
 
 /// SSH 로그인을 기다리는 시간
@@ -63,6 +73,56 @@ const SSH_LIMIT: Duration = Duration::from_secs(300);
 /// Windows 하이퍼바이저가 켜져 있을 때 알리는 문구. 이때 VirtualBox 7.2와 Windows 10에서 CPU가 여러 개인 Ubuntu box의
 /// 부팅이 initramfs에서 멈추는 것을 확인했다(베이그런트도 같다). k8slab은 CPU 1개로 부팅한 뒤 늘린다([`hot_add_cpus`])
 pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2 등)가 켜져 있어 VirtualBox가 Hyper-V를 거쳐 VM을 실행합니다. 이때는 VM이 느리고 부팅이 멈출 수 있어 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘립니다. 그래도 부팅되지 않으면 'Windows 기능 켜기/끄기'에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼을 끄고 PC를 다시 시작하세요";
+
+/// Windows 하이퍼바이저를 켜는 설정. PowerShell 출력의 이름과 보여 줄 이름이다. 권장 값은 모두 꺼짐이다
+pub const HOST_SETTINGS: [(&str, &str); 6] = [
+    ("Microsoft-Hyper-V-All", "Hyper-V"),
+    ("VirtualMachinePlatform", "가상 머신 플랫폼(WSL2, Docker Desktop이 사용)"),
+    ("HypervisorPlatform", "Windows 하이퍼바이저 플랫폼"),
+    ("Containers-DisposableClientVM", "Windows 샌드박스"),
+    ("HypervisorEnforcedCodeIntegrity", "메모리 무결성(코어 격리)"),
+    ("CredentialGuard", "Credential Guard"),
+];
+
+/// [`HOST_SETTINGS`]를 읽는 PowerShell 스크립트. 관리자 권한 없이 읽힌다(Windows 10 22H2에서 약 1.5초).
+/// `이름=1`이면 켜짐이다. Windows Home처럼 없는 기능은 줄이 없다
+pub const HOST_SETTINGS_PS: &str = r#"$ErrorActionPreference = 'SilentlyContinue'
+Get-CimInstance Win32_OptionalFeature -Filter "Name='Microsoft-Hyper-V-All' OR Name='VirtualMachinePlatform' OR Name='HypervisorPlatform' OR Name='Containers-DisposableClientVM'" | ForEach-Object { $_.Name + '=' + [int]($_.InstallState -eq 1) }
+foreach ($k in 'HypervisorEnforcedCodeIntegrity', 'CredentialGuard') { $k + '=' + [int]((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\$k").Enabled -eq 1) }
+"#;
+
+/// [`HOST_SETTINGS_PS`]의 출력을 [`HOST_SETTINGS`] 순서의 (보여 줄 이름, 켜짐)으로 바꾼다
+pub fn parse_host_settings(out: &str) -> Vec<(&'static str, bool)> {
+    let read: BTreeMap<&str, &str> = out
+        .lines()
+        .filter_map(|l| l.trim().split_once('='))
+        .collect();
+    HOST_SETTINGS
+        .iter()
+        .filter_map(|(key, label)| read.get(key).map(|v| (*label, *v == "1")))
+        .collect()
+}
+
+/// Windows 하이퍼바이저가 켜져 있을 때 하이퍼바이저를 켜는 설정의 권장 값과 지금 값을 보여 주고 그대로 진행할지 묻는다
+fn confirm_hypervisor<R: Runner>(env: &Env<R>) -> Result<(), String> {
+    let settings = (env.host_settings)();
+    let mut msg =
+        String::from("==> 확인: Windows 하이퍼바이저가 켜져 있습니다. 권장 상태는 아래 설정이 모두 꺼진 것입니다");
+    for (name, on) in &settings {
+        let now = if *on { "켜짐 (권장: 꺼짐)" } else { "꺼짐" };
+        msg.push_str(&format!("\n    {name}: {now}"));
+    }
+    if !settings.iter().any(|(_, on)| *on) {
+        msg.push_str("\n    켜진 설정을 찾지 못했습니다. bcdedit의 hypervisorlaunchtype 같은 다른 설정이 하이퍼바이저를 켰을 수 있습니다");
+    }
+    msg.push_str("\n    이 상태에서는 VirtualBox가 Hyper-V를 거쳐 VM을 실행해 VM이 느리고 부팅이나 프로비저닝 도중 몇 분씩 멈출 수 있습니다. k8slab은 CPU가 여러 개인 VM을 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다리므로 그대로 진행할 수 있습니다");
+    msg.push_str("\n    권장 상태로 바꾸려면 켜진 설정을 끄고 PC를 다시 시작하세요('Windows 기능 켜기/끄기', 메모리 무결성은 'Windows 보안 > 장치 보안 > 코어 격리'). WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야 동작합니다");
+    if (env.ask_continue)(&msg) {
+        Ok(())
+    } else {
+        Err("진행하지 않았습니다. 설정을 바꾸고 PC를 다시 시작한 뒤 `k8slab up`을 실행하세요".into())
+    }
+}
 
 /// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
 pub fn load_lab(dir: &Path) -> Result<Lab, String> {
@@ -304,6 +364,15 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         found.push((node, vm_name, info));
     }
 
+    // 부팅할 VM이 있으면 네트워크와 box를 건드리기 전에 Windows 하이퍼바이저 설정을 보여 주고 묻는다
+    if env.hypervisor
+        && found
+            .iter()
+            .any(|(_, _, i)| !matches!(i, Some(i) if i.state == VmState::Running))
+    {
+        confirm_hypervisor(env)?;
+    }
+
     // 2. 네트워크
     let nets = ensure_networks(env, &nodes)?;
 
@@ -340,14 +409,6 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         if let Some(i) = env.vbox.info(&uuid)? {
             others.extend(i.forwards.iter().map(|f| f.host_port));
         }
-    }
-
-    if env.hypervisor
-        && found
-            .iter()
-            .any(|(_, _, i)| !matches!(i, Some(i) if i.state == VmState::Running))
-    {
-        println!("알림: {HYPERVISOR_HINT}");
     }
 
     // 4. 노드마다 만들고 부팅하고 프로비저닝한다. 워커의 join은 컨트롤 플레인이 끝나 있어야 하므로 1대씩 끝까지 한다
@@ -733,6 +794,8 @@ mod tests {
     use super::*;
 
     use crate::testutil::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[test]
     fn configures_guest_then_provisions_once_in_order() {
@@ -1031,6 +1094,49 @@ mod tests {
         e.hypervisor = true;
         let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
         assert!(err.starts_with("300초가 지나도") && err.ends_with(HYPERVISOR_HINT));
+    }
+
+    #[test]
+    fn windows_hypervisor_shows_settings_and_stops_when_declined() {
+        let (roots, dir) = setup("hyperv-ask");
+        let fake = Fake::default();
+        let (mut e, _) = env(&fake, roots, &[], false);
+        e.hypervisor = true;
+        e.host_settings = Box::new(|| {
+            parse_host_settings("HypervisorPlatform=0\r\nVirtualMachinePlatform=1\r\nCredentialGuard=0\r\n")
+        });
+        let shown = Rc::new(RefCell::new(String::new()));
+        let s = shown.clone();
+        e.ask_continue = Box::new(move |m| {
+            *s.borrow_mut() = m.to_string();
+            false
+        });
+        let lab = lab::parse(LAB).unwrap();
+        let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
+        assert!(err.starts_with("진행하지 않았습니다"), "{err}");
+        let text = shown.borrow().clone();
+        // HOST_SETTINGS 순서로, 없는 설정(Hyper-V 등)은 빼고 보여 준다
+        assert!(text.contains(
+            "    가상 머신 플랫폼(WSL2, Docker Desktop이 사용): 켜짐 (권장: 꺼짐)\n    Windows 하이퍼바이저 플랫폼: 꺼짐\n    Credential Guard: 꺼짐\n"
+        ), "{text}");
+        assert!(!text.contains("Hyper-V:") && !text.contains("찾지 못했습니다"));
+        // 묻기 전에는 네트워크, box, VM을 건드리지 않는다
+        assert!(!fake.has("hostonlyif") && !fake.has("import") && !fake.has("clonevm"));
+
+        // 켜진 설정을 찾지 못해도 묻고, 진행하면 그대로 부팅한다
+        e.host_settings = Box::new(Vec::new);
+        let s = shown.clone();
+        e.ask_continue = Box::new(move |m| {
+            *s.borrow_mut() = m.to_string();
+            true
+        });
+        up(&e, &dir, &lab, &only("cp-k8s")).unwrap();
+        assert!(shown.borrow().contains("찾지 못했습니다"));
+        assert!(fake.has("startvm uuid-cp-k8s(lab) --type headless"));
+
+        // 실행 중인 VM만 있으면 묻지 않는다
+        e.ask_continue = Box::new(|_| panic!("부팅할 VM이 없으면 묻지 않습니다"));
+        up(&e, &dir, &lab, &only("cp-k8s")).unwrap();
     }
 
     #[test]

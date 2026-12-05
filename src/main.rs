@@ -328,6 +328,20 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         graceful_halt: std::time::Duration::from_secs(60),
         new_uuid: Box::new(new_uuid),
         hypervisor,
+        host_settings: Box::new(host_settings),
+        ask_continue: Box::new(|msg| {
+            use std::io::{IsTerminal, Write};
+            println!("{msg}");
+            if !std::io::stdin().is_terminal() {
+                println!("    입력이 터미널이 아니라 묻지 않고 진행합니다");
+                return true;
+            }
+            print!("그대로 진행하시겠습니까? [Y/n] ");
+            let _ = std::io::stdout().flush();
+            let mut a = String::new();
+            let _ = std::io::stdin().read_line(&mut a);
+            !matches!(a.trim(), "n" | "N" | "no" | "NO")
+        }),
         confirm: Box::new(|q| {
             use std::io::{IsTerminal, Write};
             if !std::io::stdin().is_terminal() {
@@ -359,6 +373,36 @@ fn hypervisor_present() -> bool {
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 fn hypervisor_present() -> bool {
     false
+}
+
+/// Windows 하이퍼바이저를 켜는 설정을 PowerShell로 읽는다(`up::HOST_SETTINGS`). 하이퍼바이저가 켜져 있을 때만 부른다.
+/// 읽지 못하면 빈 목록이다
+#[cfg(windows)]
+fn host_settings() -> Vec<(&'static str, bool)> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    // 스크립트는 표준 입력으로 보낸다. 명령줄로 보내면 따옴표가 Windows 인자 규칙에 걸린다
+    let child = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else {
+        return Vec::new();
+    };
+    if let Some(mut i) = child.stdin.take() {
+        let _ = i.write_all(up::HOST_SETTINGS_PS.as_bytes());
+    }
+    match child.wait_with_output() {
+        Ok(o) => up::parse_host_settings(&String::from_utf8_lossy(&o.stdout)),
+        Err(_) => Vec::new(),
+    }
+}
+
+#[cfg(not(windows))]
+fn host_settings() -> Vec<(&'static str, bool)> {
+    Vec::new()
 }
 
 /// VirtualBox가 포워딩에 사용할 `0.0.0.0:<포트>`에 묶을 수 있는지. Windows가 Hyper-V, WSL2, Docker용으로 예약해 둔 포트는

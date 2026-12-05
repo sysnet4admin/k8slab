@@ -358,6 +358,8 @@ pub(crate) fn env_with<'a>(
             confirm: Box::new(|_| Ok(true)),
             new_uuid: Box::new(|name| format!("uuid-{name}")),
             hypervisor: false,
+            host_settings: Box::new(Vec::new),
+            ask_continue: Box::new(|_| true),
         },
         waited,
     )

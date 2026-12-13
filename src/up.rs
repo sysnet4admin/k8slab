@@ -397,8 +397,8 @@ struct Todo {
 }
 
 /// 보통 걸리는 시간(초). Apple Silicon Mac에서 걸린 시간이고 이 PC의 기록이 쌓이면 그것을 사용한다
-const NEW_VM_SECS: u64 = 50;
-const START_SECS: u64 = 40;
+const NEW_VM_SECS: u64 = 20;
+const START_SECS: u64 = 15;
 const BASE_SECS: u64 = 20;
 
 /// 할 일을 순서대로 적는다: box와 기본 VM(필요할 때), 노드마다 부팅과 프로비저닝

@@ -74,9 +74,10 @@ systemctl restart nfs-server
 
 # csi-driver-nfs installer
 CSI_ADDR=https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/v$CSI_NFS_V/deploy/v$CSI_NFS_V
-for f in rbac-csi-nfs.yaml csi-nfs-driverinfo.yaml csi-nfs-controller.yaml csi-nfs-node.yaml; do
-  kubectl apply -f $CSI_ADDR/$f
-done
+kubectl apply -f $CSI_ADDR/rbac-csi-nfs.yaml
+kubectl apply -f $CSI_ADDR/csi-nfs-driverinfo.yaml
+kubectl apply -f $CSI_ADDR/csi-nfs-controller.yaml
+kubectl apply -f $CSI_ADDR/csi-nfs-node.yaml
 
 # storageclass installer & set default storageclass
 kubectl apply -f - <<'EOF'

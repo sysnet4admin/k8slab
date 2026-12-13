@@ -1,6 +1,7 @@
 //! 시험에서 함께 사용하는 가짜 VBoxManage, 가짜 SSH 연결, 실습 폴더
 
 use crate::guest::{self, Remote};
+use crate::progress::{Step, Ui};
 use crate::state::Provision;
 use crate::state::State;
 use crate::up::Env;
@@ -352,7 +353,10 @@ pub(crate) fn env_with<'a>(
                     log: g.clone(),
                 }) as Box<dyn Remote>)
             }),
-            print: Box::new(move |l| printed.borrow_mut().push(l.to_string())),
+            ui: Box::new(Recorder {
+                printed,
+                ..Recorder::default()
+            }),
             now: Box::new(|| 1700000000),
             graceful_halt: Duration::ZERO,
             confirm: Box::new(|_| Ok(true)),
@@ -384,6 +388,64 @@ impl GuestLog {
     }
     pub(crate) fn clear(&self) {
         self.sent.borrow_mut().clear();
+    }
+}
+
+/// 화면에 보인 것을 줄로 적어 둔다. 스크립트 출력은 `    노드: 줄`, 단계는 `> 노드: 이름`(시작)과 `< 노드: 이름`(끝)이다
+#[derive(Default)]
+pub(crate) struct Recorder {
+    pub(crate) printed: Rc<RefCell<Vec<String>>>,
+    steps: RefCell<Vec<Step>>,
+    current: Cell<Option<usize>>,
+}
+
+impl Recorder {
+    fn push(&self, s: String) {
+        self.printed.borrow_mut().push(s);
+    }
+    fn name(&self, i: usize) -> String {
+        let s = &self.steps.borrow()[i];
+        format!("{}: {}", s.node, s.label)
+    }
+}
+
+impl Ui for Recorder {
+    fn plan(&self, _: &Path, title: &str, steps: Vec<Step>) {
+        self.push(format!("plan {title}"));
+        *self.steps.borrow_mut() = steps;
+    }
+    fn start(&self, i: usize) {
+        self.current.set(Some(i));
+        self.push(format!("> {}", self.name(i)));
+    }
+    fn info(&self, text: &str) {
+        self.push(text.to_string());
+    }
+    fn detail(&self, text: &str) {
+        self.push(text.to_string());
+    }
+    fn output(&self, line: &str) {
+        let node = self
+            .current
+            .get()
+            .map(|i| self.steps.borrow()[i].node.clone())
+            .unwrap_or_default();
+        self.push(format!("    {node}: {line}"));
+    }
+    fn note(&self, text: &str) {
+        self.push(text.to_string());
+    }
+    fn done(&self, i: usize) {
+        self.push(format!("< {}", self.name(i)));
+    }
+    fn fail(&self) {
+        self.push("fail".into());
+    }
+    fn finish(&self, what: &str, lines: &[String]) {
+        self.push(format!("finish {what} {}", lines.join(" ")));
+    }
+    fn live(&self) -> bool {
+        false
     }
 }
 

@@ -5,8 +5,9 @@
 //! (베이그런트 `action/builtin/handle_box.rb`와 같다). 캐시에 없으면 카탈로그에서 선택해 받고 SHA-256을 확인한 뒤
 //! `~/.k8slab/boxes/`에 푼다([`fetch`]).
 
+use crate::progress::Ui;
 use sha2::{Digest, Sha256};
-use std::io::{BufReader, IsTerminal, Read, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -51,11 +52,16 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
+/// k8slab이 사용자마다 1번만 두는 것(box, ssh 키, 단계별 시간)을 두는 곳
+pub fn data_dir() -> Option<PathBuf> {
+    home().map(|h| h.join(".k8slab"))
+}
+
 /// box를 찾을 곳. 같은 버전이 여러 곳에 있으면 먼저 나온 곳의 box를 사용한다
 pub fn roots() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(h) = home() {
-        out.push(h.join(".k8slab").join("boxes"));
+    if let Some(d) = data_dir() {
+        out.push(d.join("boxes"));
     }
     match std::env::var_os("VAGRANT_HOME") {
         Some(v) => out.push(PathBuf::from(v).join("boxes")),
@@ -261,9 +267,9 @@ fn proxy_for(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
 
 fn agent(url: &str) -> Result<ureq::Agent, String> {
     let proxy = match proxy_for(url, &|k| std::env::var(k).ok()) {
-        Some(p) => {
-            Some(ureq::Proxy::new(&p).map_err(|e| format!("프록시 설정({p})을 읽지 못했습니다: {e}"))?)
-        }
+        Some(p) => Some(
+            ureq::Proxy::new(&p).map_err(|e| format!("프록시 설정({p})을 읽지 못했습니다: {e}"))?,
+        ),
         None => None,
     };
     // 인증서는 OS의 인증서 저장소로 확인한다. 회사나 학교 네트워크, 백신이 HTTPS를 검사하려고 OS에 넣어 둔 인증서도
@@ -290,6 +296,7 @@ pub fn fetch(
     box_url: Option<&str>,
     version: Option<&str>,
     arch: &'static str,
+    ui: &dyn Ui,
 ) -> Result<BoxDir, String> {
     let url = box_url
         .map(String::from)
@@ -306,14 +313,11 @@ pub fn fetch(
         .join(&remote.version)
         .join(arch)
         .join("virtualbox");
-    println!("==> box 받기: {name} {} ({arch})", remote.version);
-    let mut progress = Progress::new();
-    let result = download(&remote, &dest, &mut |done, total| {
+    ui.info(&format!("box 받기: {name} {} ({arch})", remote.version));
+    let mut progress = Percent { ui, last: None };
+    download(&remote, &dest, ui, &mut |done, total| {
         progress.show(done, total)
-    });
-    // 실패해도 진행 상황 줄을 끝내야 오류 문구가 그 줄에 붙지 않는다
-    progress.finish();
-    result?;
+    })?;
     find_cached(&[root.to_path_buf()], name, Some(&remote.version), arch)
         .ok_or_else(|| format!("받은 box를 찾지 못했습니다: {}", dest.display()))
 }
@@ -345,6 +349,7 @@ impl<R: Read> Read for Hashing<'_, R> {
 fn download(
     remote: &Remote,
     dest: &Path,
+    ui: &dyn Ui,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("box({})를 받지 못했습니다: {e}", remote.url);
@@ -357,7 +362,7 @@ fn download(
     match lock.try_lock() {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
-            println!("    다른 k8slab이 같은 box를 받고 있어 끝나기를 기다립니다");
+            ui.info("다른 k8slab이 같은 box를 받고 있어 끝나기를 기다립니다");
             lock.lock()
                 .map_err(|e| format!("{} 잠그기 실패: {e}", lock_path.display()))?;
         }
@@ -434,26 +439,19 @@ fn download(
     std::fs::rename(&tmp, dest).map_err(|e| format!("{} 이름 바꾸기 실패: {e}", tmp.display()))
 }
 
-/// 받는 진행 상황. 터미널이면 같은 줄을 갱신하고 아니면 10%마다 1줄씩 출력한다
-struct Progress {
-    tty: bool,
+/// 받는 진행 상황. 다시 그리는 화면이면 1%마다, 줄로 남기면 10%마다 알린다
+struct Percent<'a> {
+    ui: &'a dyn Ui,
     last: Option<u64>,
 }
 
-impl Progress {
-    fn new() -> Self {
-        Progress {
-            tty: std::io::stdout().is_terminal(),
-            last: None,
-        }
-    }
-
+impl Percent<'_> {
     fn show(&mut self, done: u64, total: Option<u64>) {
         let mb = |b: u64| b / 1_000_000;
         let (key, text) = match total {
             Some(t) if t > 0 => {
                 let pct = done * 100 / t;
-                let step = if self.tty { pct } else { pct / 10 * 10 };
+                let step = if self.ui.live() { pct } else { pct / 10 * 10 };
                 (step, format!("{pct}% ({}/{} MB)", mb(done), mb(t)))
             }
             _ => (mb(done) / 50, format!("{} MB", mb(done))),
@@ -462,19 +460,7 @@ impl Progress {
             return;
         }
         self.last = Some(key);
-        let mut out = std::io::stdout();
-        if self.tty {
-            let _ = write!(out, "\r    받는 중: {text}   ");
-            let _ = out.flush();
-        } else {
-            let _ = writeln!(out, "    받는 중: {text}");
-        }
-    }
-
-    fn finish(&self) {
-        if self.tty && self.last.is_some() {
-            println!();
-        }
+        self.ui.detail(&format!("받는 중: {text}"));
     }
 }
 
@@ -629,6 +615,7 @@ pub(crate) mod testserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress::Quiet;
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("k8slab-boxes-{name}-{}", std::process::id()));
@@ -746,7 +733,15 @@ mod tests {
             let data = testserver::box_file(gzip, 5000);
             let url = testserver::catalog_server(data.clone(), testserver::sha256(&data));
             let root = temp(if gzip { "fetch-gz" } else { "fetch-tar" });
-            let b = fetch(&root, "sysnet4admin/Ubuntu-k8s", Some(&url), None, "amd64").unwrap();
+            let b = fetch(
+                &root,
+                "sysnet4admin/Ubuntu-k8s",
+                Some(&url),
+                None,
+                "amd64",
+                &Quiet,
+            )
+            .unwrap();
             assert_eq!(b.version, "1.0.0");
             assert_eq!(b.base_mac.as_deref(), Some("080027000001"));
             assert_eq!(
@@ -773,7 +768,15 @@ mod tests {
         let data = testserver::box_file(true, 5000);
         let url = testserver::catalog_server(data, "00".repeat(32));
         let root = temp("badsum");
-        let e = fetch(&root, "sysnet4admin/Ubuntu-k8s", Some(&url), None, "amd64").unwrap_err();
+        let e = fetch(
+            &root,
+            "sysnet4admin/Ubuntu-k8s",
+            Some(&url),
+            None,
+            "amd64",
+            &Quiet,
+        )
+        .unwrap_err();
         assert!(e.contains("SHA-256"), "{e}");
         let d = root.join("sysnet4admin-VAGRANTSLASH-Ubuntu-k8s/1.0.0/amd64");
         assert!(!d.join("virtualbox").exists() && !d.join("virtualbox.part").exists());
@@ -783,6 +786,7 @@ mod tests {
             Some(&format!("{url}-none")),
             None,
             "amd64",
+            &Quiet,
         )
         .unwrap_err();
         assert!(e.contains("404"), "{e}");
@@ -799,7 +803,7 @@ mod tests {
         let dest = root.join("sysnet4admin-VAGRANTSLASH-Ubuntu-k8s/1.0.0/amd64/virtualbox");
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("leftover.vmdk"), "x").unwrap();
-        let b = fetch(&root, NAME, Some(&url), None, "amd64").unwrap();
+        let b = fetch(&root, NAME, Some(&url), None, "amd64", &Quiet).unwrap();
         assert!(b.path.join("box.ovf").is_file() && !b.path.join("leftover.vmdk").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -820,7 +824,7 @@ mod tests {
                 let (root, url) = (root.clone(), url.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(i * 200));
-                    fetch(&root, NAME, Some(&url), None, "amd64")
+                    fetch(&root, NAME, Some(&url), None, "amd64", &Quiet)
                 })
             })
             .collect();
@@ -847,7 +851,7 @@ mod tests {
                 testserver::sha256(&data),
             );
             let root = temp(if gzip { "cut-gz" } else { "cut-tar" });
-            let e = fetch(&root, NAME, Some(&url), None, "amd64").unwrap_err();
+            let e = fetch(&root, NAME, Some(&url), None, "amd64", &Quiet).unwrap_err();
             assert!(e.contains("받는 도중 실패"), "{e}");
             assert!(
                 e.to_lowercase().contains("disconnect") || e.contains("eof"),

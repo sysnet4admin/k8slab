@@ -115,6 +115,7 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
         box_version,
         group: first.group.clone(),
         nodes: parts.into_iter().map(|p| p.node).collect(),
+        title: Default::default(),
     };
     lab.validate()?;
     Ok(lab)
@@ -179,6 +180,7 @@ fn machine(m: &Value) -> Result<Parts, String> {
             ip,
             ssh_port,
             provision,
+            view: Default::default(),
         },
         image: (box_name, box_url, box_version),
         group,
@@ -319,7 +321,11 @@ fn provision(p: &Value) -> Result<Provision, String> {
                 (Some(path), None) => {
                     let args = list(p.get("args"), "args")?
                         .iter()
-                        .map(|a| a.as_str().map(String::from).ok_or("args가 문자열이 아닙니다"))
+                        .map(|a| {
+                            a.as_str()
+                                .map(String::from)
+                                .ok_or("args가 문자열이 아닙니다")
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     let mut env = BTreeMap::new();
                     if let Some(e) = p.get("env") {
@@ -332,7 +338,9 @@ fn provision(p: &Value) -> Result<Provision, String> {
                 }
                 (None, Some(command)) => {
                     if p.contains_key("args") || p.contains_key("env") {
-                        return Err("inline에 args나 env를 지정하는 경우는 지원하지 않습니다".into());
+                        return Err(
+                            "inline에 args나 env를 지정하는 경우는 지원하지 않습니다".into()
+                        );
                     }
                     Ok(Provision::Inline { command })
                 }

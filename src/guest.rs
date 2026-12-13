@@ -340,17 +340,15 @@ pub fn local_mode(meta: &std::fs::Metadata) -> u32 {
     }
 }
 
-/// 출력을 줄 단위로 모아 `    <노드>: <줄>` 형식으로 보여 준다(베이그런트 `LineBuffer`와 `ui.detail`)
+/// 출력을 줄 단위로 모아 넘긴다(베이그런트 `LineBuffer`). 노드 이름은 화면(`progress.rs`)이 붙인다
 pub struct LinePrinter<'a> {
-    prefix: String,
     bufs: [Vec<u8>; 2],
     write: Box<dyn FnMut(&str) + 'a>,
 }
 
 impl<'a> LinePrinter<'a> {
-    pub fn new(node: &str, write: impl FnMut(&str) + 'a) -> Self {
+    pub fn new(write: impl FnMut(&str) + 'a) -> Self {
         LinePrinter {
-            prefix: format!("    {node}: "),
             bufs: [Vec::new(), Vec::new()],
             write: Box::new(write),
         }
@@ -362,7 +360,7 @@ impl<'a> LinePrinter<'a> {
         while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]);
-            (self.write)(&format!("{}{}", self.prefix, text.trim_end_matches('\r')));
+            (self.write)(text.trim_end_matches('\r'));
         }
     }
 
@@ -371,11 +369,7 @@ impl<'a> LinePrinter<'a> {
         for i in 0..2 {
             let rest = std::mem::take(&mut self.bufs[i]);
             if !rest.is_empty() {
-                (self.write)(&format!(
-                    "{}{}",
-                    self.prefix,
-                    String::from_utf8_lossy(&rest)
-                ));
+                (self.write)(&String::from_utf8_lossy(&rest));
             }
         }
     }
@@ -560,22 +554,14 @@ mod tests {
     }
 
     #[test]
-    fn prints_whole_lines_with_node_name() {
+    fn prints_whole_lines() {
         let mut lines = Vec::new();
-        let mut p = LinePrinter::new("cp-k8s", |l| lines.push(l.to_string()));
+        let mut p = LinePrinter::new(|l| lines.push(l.to_string()));
         p.feed(Stream::Out, b"one\ntw");
         p.feed(Stream::Err, b"err\r\n");
         p.feed(Stream::Out, b"o\nthree");
         p.flush();
         drop(p);
-        assert_eq!(
-            lines,
-            [
-                "    cp-k8s: one",
-                "    cp-k8s: err",
-                "    cp-k8s: two",
-                "    cp-k8s: three"
-            ]
-        );
+        assert_eq!(lines, ["one", "err", "two", "three"]);
     }
 }

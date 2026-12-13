@@ -6,6 +6,7 @@
 use crate::boxes::{self, BoxDir};
 use crate::guest::{self, Remote};
 use crate::lab::{self, Lab, Node};
+use crate::progress::{self, display_width, pad, Step, Ui};
 use crate::state::{NodeState, Provision, State};
 use crate::vbox::{self, Runner, Vbox, VmInfo, VmState};
 use std::collections::{BTreeMap, HashSet};
@@ -49,8 +50,8 @@ pub struct Env<R: Runner> {
     pub port_busy: Box<dyn Fn(u16) -> bool>,
     pub wait_ssh: WaitSsh,
     pub connect: Connect,
-    /// 프로비저닝 출력 1줄을 보여 준다
-    pub print: Box<dyn Fn(&str)>,
+    /// `up`의 진행 화면
+    pub ui: Box<dyn Ui>,
     /// 지금 시각(초). netplan 임시 파일 이름에 사용한다
     pub now: Box<dyn Fn() -> u64>,
     /// `halt`가 정상 종료를 기다리는 시간(베이그런트 `graceful_halt_timeout` 60초)
@@ -103,26 +104,13 @@ pub fn parse_host_settings(out: &str) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
-/// 터미널에서 차지하는 칸 수. 한글과 한자, 전각 문자는 2칸이다. 안내 문구를 80칸 안으로 맞추고 표를 정렬할 때 쓴다
-fn display_width(s: &str) -> usize {
-    s.chars()
-        .map(|c| match c as u32 {
-            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6 => 2,
-            _ => 1,
-        })
-        .sum()
-}
-
-/// 오른쪽을 공백으로 채워 `width`칸으로 맞춘다
-fn pad(s: &str, width: usize) -> String {
-    format!("{s}{}", " ".repeat(width.saturating_sub(display_width(s))))
-}
-
 /// Windows 하이퍼바이저가 켜져 있을 때 보여 줄 안내. 설정마다 지금 값과 권장 값을 표로 보여 주고, 그대로 진행하면 어떻게 되는지와
 /// 권장 상태로 바꾸는 방법을 절로 나눈다(apt, terraform처럼 질문은 빈 줄 뒤에 따로 묻는다). 줄은 80칸 안으로 둔다
 pub fn hypervisor_notice(settings: &[(&str, bool)]) -> String {
-    let mut l: Vec<String> = vec!["==> 확인: Windows 하이퍼바이저가 켜져 있습니다".into(), String::new()];
+    let mut l: Vec<String> = vec![
+        "==> 확인: Windows 하이퍼바이저가 켜져 있습니다".into(),
+        String::new(),
+    ];
     if settings.is_empty() {
         l.push("    어느 설정이 하이퍼바이저를 켰는지 읽지 못했습니다.".into());
     } else {
@@ -169,7 +157,10 @@ fn confirm_hypervisor<R: Runner>(env: &Env<R>) -> Result<(), String> {
     if (env.ask_continue)(&hypervisor_notice(&(env.host_settings)())) {
         Ok(())
     } else {
-        Err("진행하지 않았습니다. 설정을 바꾸고 PC를 다시 시작한 뒤 `k8slab up`을 실행하세요".into())
+        Err(
+            "진행하지 않았습니다. 설정을 바꾸고 PC를 다시 시작한 뒤 `k8slab up`을 실행하세요"
+                .into(),
+        )
     }
 }
 
@@ -299,10 +290,10 @@ fn ensure_networks<R: Runner>(
             env.vbox
                 .create_host_only_if(Ipv4Addr::new(s[0], s[1], s[2], 1))?
         };
-        println!(
+        env.ui.note(&format!(
             "==> 호스트 전용 네트워크를 만들었습니다: {name} ({}.0/24)",
             subnet_text(s)
-        );
+        ));
         out.insert(s, name);
     }
     Ok(out)
@@ -313,7 +304,7 @@ fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String,
     let short = lab.box_name.rsplit('/').next().unwrap_or(&lab.box_name);
     let name = format!("{short}-{}-{}-base(k8slab)", b.version, b.arch);
     if env.vbox.info(&name)?.is_none() {
-        println!("==> 기본 VM 가져오기: {name}");
+        env.ui.info(&format!("기본 VM 가져오기: {name}"));
         env.vbox
             .import(&b.ovf().to_string_lossy(), &name, "/k8slab-base")?;
     }
@@ -386,6 +377,104 @@ pub fn existing_vm<R: Runner>(
 }
 
 pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Result<(), String> {
+    let r = up_nodes(env, dir, lab, opts);
+    if r.is_err() {
+        // 지금 단계가 실패했다고 남기고 그 출력의 마지막 부분을 보여 준다. 오류 문구는 부른 쪽이 그 아래에 보여 준다
+        env.ui.fail();
+    }
+    r
+}
+
+/// 노드 1대가 할 일의 번호(진행 화면의 단계)
+struct Todo {
+    boot: Option<usize>,
+    provision: Vec<usize>,
+}
+
+/// 보통 걸리는 시간(초). Apple Silicon Mac에서 걸린 시간이고 이 PC의 기록이 쌓이면 그것을 사용한다
+const NEW_VM_SECS: u64 = 50;
+const START_SECS: u64 = 40;
+const BASE_SECS: u64 = 20;
+
+/// 할 일을 순서대로 적는다: box와 기본 VM(필요할 때), 노드마다 부팅과 프로비저닝
+fn plan(
+    found: &[(&Node, String, Option<VmInfo>)],
+    state: &State,
+    opts: &Options,
+    base: Option<bool>,
+) -> (Vec<Step>, Vec<Todo>) {
+    let secs = |s: u64| Some(Duration::from_secs(s));
+    let mut steps = Vec::new();
+    if let Some(cached) = base {
+        // box를 받는 시간은 네트워크마다 달라 어림하지 않는다(받는 동안에는 받은 만큼을 보여 준다)
+        steps.push(Step {
+            node: String::new(),
+            label: if cached {
+                "기본 VM 준비".into()
+            } else {
+                "box 받기, 기본 VM 준비".into()
+            },
+            key: progress::key("", if cached { "base" } else { "base-download" }),
+            expect: if cached { secs(BASE_SECS) } else { None },
+        });
+    }
+    let mut todos = Vec::new();
+    for (node, _, info) in found {
+        let vm = info.as_ref().map(|i| &i.state);
+        let (label, what, expect) = match vm {
+            None => ("VM 만들기, 부팅", "boot", NEW_VM_SECS),
+            Some(VmState::Running) => ("", "", 0),
+            Some(VmState::Saved) => ("저장된 상태에서 시작", "start", START_SECS),
+            Some(VmState::Paused) => ("일시 정지 풀기", "resume", 1),
+            _ => ("부팅", "start", START_SECS),
+        };
+        let boot = (!label.is_empty()).then(|| {
+            steps.push(Step {
+                node: node.name.clone(),
+                label: label.into(),
+                key: progress::key(&node.name, what),
+                expect: secs(expect),
+            });
+            steps.len() - 1
+        });
+        let mut provision = Vec::new();
+        if provisions(node, state, opts, vm) {
+            for (i, p) in node.provision.iter().enumerate() {
+                let (title, secs) = node.view.0.steps.get(i).cloned().unwrap_or_default();
+                let name = provision_name(p);
+                steps.push(Step {
+                    node: node.name.clone(),
+                    key: progress::key(&node.name, &format!("{}-{name}", i + 1)),
+                    label: title.unwrap_or(name),
+                    expect: secs.map(|s| Duration::from_secs(s.into())),
+                });
+                provision.push(steps.len() - 1);
+            }
+        }
+        todos.push(Todo { boot, provision });
+    }
+    (steps, todos)
+}
+
+/// 이번에 프로비저닝할 노드인지. 처음 1번만 하고 일시 정지는 풀기만 한다
+fn provisions(node: &Node, state: &State, opts: &Options, vm: Option<&VmState>) -> bool {
+    let done = state
+        .nodes
+        .get(&node.name)
+        .map(|s| s.provision)
+        .unwrap_or_default();
+    !opts.no_provision && done == Provision::None && vm != Some(&VmState::Paused)
+}
+
+fn provision_name(p: &lab::Provision) -> String {
+    match p {
+        lab::Provision::Script { path, .. } => path.clone(),
+        lab::Provision::Inline { .. } => "inline 스크립트".into(),
+        lab::Provision::Copy { source, to } => format!("{source} => {to}"),
+    }
+}
+
+fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Result<(), String> {
     let nodes = select(lab, &opts.names)?;
 
     check_sources(dir, &nodes)?;
@@ -426,13 +515,28 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
     let nets = ensure_networks(env, &nodes)?;
 
     // 3. box와 기본 VM은 새로 만들 노드가 있을 때만 준비한다(베이그런트도 VM이 없을 때만 box를 찾는다)
-    let base = if found.iter().any(|(_, _, i)| i.is_none()) {
-        let cached = boxes::find_cached(
+    let need_base = found.iter().any(|(_, _, i)| i.is_none());
+    let cached = if need_base {
+        boxes::find_cached(
             &env.box_roots,
             &lab.box_name,
             lab.box_version.as_deref(),
             env.arch,
-        );
+        )
+    } else {
+        None
+    };
+    let (steps, todos) = plan(&found, &state, opts, need_base.then_some(cached.is_some()));
+    let busy = !steps.is_empty();
+    if busy {
+        let title = match &lab.title.0 {
+            Some(t) => format!("{t}, 노드 {}대", found.len()),
+            None => format!("노드 {}대", found.len()),
+        };
+        env.ui.plan(dir, &title, steps);
+    }
+    let base = if need_base {
+        env.ui.start(0);
         let b = match cached {
             Some(b) => b,
             // 받은 box는 첫 곳(~/.k8slab/boxes)에 둔다
@@ -444,9 +548,11 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                 lab.box_url.as_deref(),
                 lab.box_version.as_deref(),
                 env.arch,
+                &*env.ui,
             )?,
         };
         let name = ensure_base(env, lab, &b)?;
+        env.ui.done(0);
         Some((name, b))
     } else {
         None
@@ -464,7 +570,13 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
     let mut taken: HashSet<u16> = HashSet::new();
     // CPU를 부팅 뒤에 꽂은 노드. 끝에 VM 안에서 reboot하지 않도록 알린다
     let mut hot_added: Vec<&str> = Vec::new();
-    for (node, vm_name, info) in found {
+    let count = found.len();
+    let first = found.first().map(|(n, _, _)| n.name.clone());
+    for (k, (node, vm_name, info)) in found.into_iter().enumerate() {
+        let todo = &todos[k];
+        if let Some(b) = todo.boot {
+            env.ui.start(b);
+        }
         let info = match info {
             Some(i) => i,
             None => {
@@ -483,10 +595,11 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
         let in_use = |p: u16| taken.contains(&p) || others.contains(&p) || (env.port_busy)(p);
         // 베이그런트 action_start: 실행 중이면 프로비저닝만, 저장됨이면 다시 시작하고 프로비저닝,
         // 일시 정지면 풀기만, 그 밖에는 부팅하고 게스트 설정(호스트 이름, 고정 IP) 뒤 프로비저닝
-        let mut provision_now = !opts.no_provision && provision == Provision::None;
+        let provision_now = provisions(node, &state, opts, Some(&info.state));
         let (port, configure) = match info.state {
             VmState::Running => {
-                println!("==> {}: 이미 실행 중입니다", node.name);
+                env.ui
+                    .note(&format!("==> {}: 이미 실행 중입니다", node.name));
                 let port = ssh_port_of(&info);
                 if let (true, Some(p)) = (provision_now, port) {
                     wait(env, &info.uuid, p)?;
@@ -502,7 +615,7 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                         node.name
                     ));
                 }
-                println!("==> {}: 저장된 상태에서 다시 시작합니다", node.name);
+                env.ui.info("저장된 상태에서 다시 시작합니다");
                 env.vbox.start(&info.uuid)?;
                 if let Some(p) = port {
                     taken.insert(p);
@@ -511,9 +624,8 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
                 (port, false)
             }
             VmState::Paused => {
-                println!("==> {}: 일시 정지를 풉니다", node.name);
+                env.ui.info("일시 정지를 풉니다");
                 env.vbox.resume(&info.uuid)?;
-                provision_now = false;
                 (None, false)
             }
             _ => {
@@ -523,26 +635,45 @@ pub fn up<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> Res
             }
         };
         let configure = configure && (node.hostname.is_some() || node.ip.is_some());
+        let mut remote = None;
         if configure || provision_now {
             let port =
                 port.ok_or_else(|| format!("{}: VM에 SSH 포트 규칙(ssh)이 없습니다", node.name))?;
-            let mut remote = (env.connect)(port)?;
+            let mut r = (env.connect)(port)?;
             if configure {
-                configure_guest(env, &mut *remote, node)?;
+                configure_guest(env, &mut *r, node)?;
             }
-            if provision_now {
-                run_provision(dir, &mut state, node, &mut *remote, &env.print)?;
-            }
+            remote = Some(r);
+        }
+        if let Some(b) = todo.boot {
+            env.ui.done(b);
+        }
+        if let (true, Some(r)) = (provision_now, &mut remote) {
+            run_provision(dir, &mut state, node, &mut **r, &*env.ui, &todo.provision)?;
         }
         if opts.no_provision && provision == Provision::None {
-            println!(
+            env.ui.note(&format!(
                 "==> {}: --no-provision이라 프로비저닝하지 않습니다",
                 node.name
-            );
+            ));
+        }
+        // 기다리는 동안 먼저 사용할 수 있으면 알린다(컨트롤 플레인이 끝나고 워커가 남았을 때)
+        let left = todos[k + 1..]
+            .iter()
+            .any(|t| t.boot.is_some() || !t.provision.is_empty());
+        if let (true, Some(n)) = (left, &node.view.0.note) {
+            for l in n.lines() {
+                env.ui.note(&format!("   {l}"));
+            }
         }
     }
+    if busy {
+        let ssh = first.map(|n| format!("접속: k8slab ssh {n}"));
+        env.ui
+            .finish(&format!("노드 {count}대"), &Vec::from_iter(ssh));
+    }
     if !hot_added.is_empty() {
-        println!("{}", reboot_notice(&hot_added));
+        env.ui.note(&reboot_notice(&hot_added));
     }
     Ok(())
 }
@@ -588,7 +719,11 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
                 ));
             }
             if !full.is_file() {
-                return Err(format!("{}: {what}가 없습니다: {}", node.name, full.display()));
+                return Err(format!(
+                    "{}: {what}가 없습니다: {}",
+                    node.name,
+                    full.display()
+                ));
             }
         }
     }
@@ -600,11 +735,11 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
 fn configure_guest<R: Runner>(env: &Env<R>, r: &mut dyn Remote, node: &Node) -> Result<(), String> {
     if let Some(h) = &node.hostname {
         if guest::change_host_name(r, h)? {
-            println!("==> {}: 호스트 이름을 {h}(으)로 바꿨습니다", node.name);
+            env.ui.info(&format!("호스트 이름을 {h}(으)로 바꿨습니다"));
         }
     }
     if let Some(ip) = node.ip {
-        println!("==> {}: 고정 IP 설정(eth1 {ip}/24)", node.name);
+        env.ui.info(&format!("고정 IP 설정(eth1 {ip}/24)"));
         guest::configure_network(r, ip, (env.now)())?;
     }
     Ok(())
@@ -617,7 +752,8 @@ fn run_provision(
     state: &mut State,
     node: &Node,
     r: &mut dyn Remote,
-    print: &dyn Fn(&str),
+    ui: &dyn Ui,
+    steps: &[usize],
 ) -> Result<(), String> {
     let set = |state: &mut State, p: Provision| -> Result<(), String> {
         if let Some(s) = state.nodes.get_mut(&node.name) {
@@ -630,22 +766,16 @@ fn run_provision(
         let path = dir.join(p);
         std::fs::read(&path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))
     };
-    let total = node.provision.len();
-    for (i, p) in node.provision.iter().enumerate() {
-        let mut printer = guest::LinePrinter::new(&node.name, print);
+    for (p, step) in node.provision.iter().zip(steps) {
+        ui.start(*step);
+        let mut printer = guest::LinePrinter::new(|l| ui.output(l));
         let (what, code) = match p {
             lab::Provision::Script { path, args, env } => {
-                println!("==> {}: 프로비저닝 {}/{total}: {path}", node.name, i + 1);
                 let script = read(path)?;
                 let code = guest::run_shell(r, &script, args, env, &mut |s, d| printer.feed(s, d))?;
                 (path.clone(), code)
             }
             lab::Provision::Inline { command } => {
-                println!(
-                    "==> {}: 프로비저닝 {}/{total}: inline 스크립트",
-                    node.name,
-                    i + 1
-                );
                 let code = guest::run_shell(
                     r,
                     command.as_bytes(),
@@ -656,11 +786,6 @@ fn run_provision(
                 ("inline 스크립트".to_string(), code)
             }
             lab::Provision::Copy { source, to } => {
-                println!(
-                    "==> {}: 프로비저닝 {}/{total}: {source} => {to}",
-                    node.name,
-                    i + 1
-                );
                 let path = dir.join(source);
                 let meta = std::fs::metadata(&path)
                     .map_err(|e| format!("{} 읽기 실패: {e}", path.display()))?;
@@ -669,13 +794,15 @@ fn run_provision(
             }
         };
         printer.flush();
+        drop(printer);
         if code != 0 {
             return Err(format!(
-                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했습니다. 출력은 위에 있습니다. \
+                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했습니다. \
                  베이그런트처럼 다음 up에서도 다시 하지 않습니다. 다시 하려면 k8slab destroy로 VM을 지우고 k8slab up을 실행하세요",
                 node.name
             ));
         }
+        ui.done(*step);
     }
     set(state, Provision::Done)
 }
@@ -693,10 +820,10 @@ fn find_vm<R: Runner>(
             if let Some(info) = env.vbox.info(&s.uuid)? {
                 return Ok(Some(info));
             }
-            println!(
+            env.ui.note(&format!(
                 "==> {}: 기록된 VM이 없어(밖에서 지움) 새로 만듭니다",
                 node.name
-            );
+            ));
         } else if let Some(info) = env.vbox.info(&s.vm)? {
             // 복제한 뒤 UUID를 적기 전에 중단된 경우: 그 VM을 이어받는다
             state.nodes.insert(
@@ -731,7 +858,7 @@ fn create<R: Runner>(
     base: &str,
     b: &BoxDir,
 ) -> Result<VmInfo, String> {
-    println!("==> {}: VM 만들기(연결 복제): {vm_name}", node.name);
+    env.ui.info(&format!("VM 만들기(연결 복제): {vm_name}"));
     // UUID를 정해 복제 직전에 기록하고 그 UUID로 복제한다. 복제 뒤 중단돼도 다음 실행에서 이 VM을 찾는다. 다른 폴더가
     // 같은 이름으로 만든 VM은 UUID가 달라 건드리지 않는다
     let uuid = (env.new_uuid)(vm_name);
@@ -849,11 +976,11 @@ fn boot<R: Runner>(
     }
     let (port, changed) = choose_port(node.ssh_port, in_use)?;
     if changed {
-        println!(
+        env.ui.note(&format!(
             "알림: {}의 SSH 포트 {}번을 다른 프로그램이 사용하고 있어 {port}번으로 바꿨습니다",
             node.name,
             node.ssh_port.unwrap_or(2222)
-        );
+        ));
     }
     // 포트를 지정하지 않은 노드는 베이그런트처럼 127.0.0.1에만 연다
     let host_ip = if node.ssh_port.is_some() {
@@ -866,12 +993,11 @@ fn boot<R: Runner>(
         &["--natpf1".into(), format!("ssh,tcp,{host_ip},{port},,22")],
     )?;
     if one_cpu_boot {
-        println!(
-            "==> {}: 부팅(SSH 127.0.0.1:{port}, CPU 1개로 부팅한 뒤 {cpus}개로 늘립니다)",
-            node.name
-        );
+        env.ui.info(&format!(
+            "부팅(SSH 127.0.0.1:{port}, CPU 1개로 부팅한 뒤 {cpus}개로 늘립니다)"
+        ));
     } else {
-        println!("==> {}: 부팅(SSH 127.0.0.1:{port})", node.name);
+        env.ui.info(&format!("부팅(SSH 127.0.0.1:{port})"));
     }
     env.vbox.start(&info.uuid)?;
     wait(env, &info.uuid, port)?;
@@ -942,6 +1068,79 @@ mod tests {
         assert_eq!(log.count("/tmp/vagrant-shell"), 0);
     }
 
+    /// 진행 화면: 할 일을 먼저 알리고 단계마다 시작과 끝을 알린다. 첫 노드가 끝나면 남은 노드가 있을 때만 안내한다
+    #[test]
+    fn tells_steps_in_order_and_what_can_be_used_early() {
+        let (roots, dir) = setup("steps");
+        for f in ["a.sh", "b.sh"] {
+            std::fs::write(dir.join(f), "echo").unwrap();
+        }
+        let src = r#"
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+title = "시험 실습"
+[[node]]
+name = "cp"
+hostname = "cp"
+provision = [{ script = "a.sh", title = "준비", secs = 7 }, { script = "b.sh" }]
+note = """
+들어가 볼 수 있습니다
+  k8slab ssh cp"""
+[[node]]
+name = "w1"
+provision = [{ script = "a.sh" }]
+"#;
+        let lab = lab::parse(src).unwrap();
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let p = log.printed.borrow();
+        let steps: Vec<&str> = p
+            .iter()
+            .map(String::as_str)
+            .filter(|l| {
+                l.starts_with(['>', '<'])
+                    || l.starts_with("plan")
+                    || l.starts_with("finish")
+                    || l.contains("들어가 볼")
+                    || l.contains("k8slab ssh cp")
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                "plan 시험 실습, 노드 2대",
+                "> : 기본 VM 준비",
+                "< : 기본 VM 준비",
+                "> cp: VM 만들기, 부팅",
+                "< cp: VM 만들기, 부팅",
+                "> cp: 준비",
+                "< cp: 준비",
+                "> cp: b.sh",
+                "< cp: b.sh",
+                "   들어가 볼 수 있습니다",
+                "     k8slab ssh cp",
+                "> w1: VM 만들기, 부팅",
+                "< w1: VM 만들기, 부팅",
+                "> w1: a.sh",
+                "< w1: a.sh",
+                "finish 노드 2대 접속: k8slab ssh cp",
+            ]
+        );
+        drop(p);
+        log.printed.borrow_mut().clear();
+        // 모두 실행 중이고 프로비저닝도 끝났으면 할 일이 없으므로 화면도 없다
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let p = log.printed.borrow();
+        assert!(
+            !p.iter()
+                .any(|l| l.starts_with("plan") || l.starts_with("finish")),
+            "{p:?}"
+        );
+        assert!(p.iter().any(|l| l == "==> cp: 이미 실행 중입니다"), "{p:?}");
+    }
+
     #[test]
     fn failed_provision_stops_and_is_not_repeated() {
         let (roots, dir) = setup_prov("provfail");
@@ -956,6 +1155,8 @@ mod tests {
         // 워커로 넘어가지 않는다
         assert!(!fake.has("--name w1(prov)"));
         assert!(log.printed.borrow().iter().any(|l| l == "    cp: boom"));
+        // 실패한 단계라고 화면에 남긴다
+        assert_eq!(log.printed.borrow().last().unwrap(), "fail");
 
         // 다시 up: 실행 중인 컨트롤 플레인은 다시 프로비저닝하지 않고 워커로 넘어간다
         *log.fail.borrow_mut() = None;
@@ -1191,7 +1392,13 @@ mod tests {
         let fake = Fake::default();
         fake.add_vm("cp-k8s(lab)", "running", &[]);
         let (mut e, _) = env(&fake, roots, &[], false);
-        e.wait_ssh = Box::new(|_, _, alive| if alive() { Ok(()) } else { Err("꺼짐".into()) });
+        e.wait_ssh = Box::new(|_, _, alive| {
+            if alive() {
+                Ok(())
+            } else {
+                Err("꺼짐".into())
+            }
+        });
         fake.not_ready.set(1);
         wait(&e, "uuid-cp-k8s(lab)", 60010).unwrap();
         fake.set_state("cp-k8s(lab)", "aborted");
@@ -1222,7 +1429,9 @@ mod tests {
         let (mut e, _) = env(&fake, roots, &[], false);
         e.hypervisor = true;
         e.host_settings = Box::new(|| {
-            parse_host_settings("HypervisorPlatform=0\r\nVirtualMachinePlatform=1\r\nCredentialGuard=0\r\n")
+            parse_host_settings(
+                "HypervisorPlatform=0\r\nVirtualMachinePlatform=1\r\nCredentialGuard=0\r\n",
+            )
         });
         let shown = Rc::new(RefCell::new(String::new()));
         let s = shown.clone();
@@ -1270,7 +1479,11 @@ mod tests {
             reboot_notice(&["cp-k8s-1.35.0"]),
         ] {
             for line in text.lines() {
-                assert!(display_width(line) <= 80, "{} 칸: {line}", display_width(line));
+                assert!(
+                    display_width(line) <= 80,
+                    "{} 칸: {line}",
+                    display_width(line)
+                );
             }
         }
         assert_eq!(display_width("가상 머신 플랫폼"), 16);

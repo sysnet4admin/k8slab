@@ -4,6 +4,7 @@ pub mod boxes;
 pub mod guest;
 pub mod lab;
 pub mod manage;
+pub mod progress;
 pub mod ssh;
 pub mod sshcmd;
 pub mod state;

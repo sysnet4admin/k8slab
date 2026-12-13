@@ -166,7 +166,9 @@ impl Remote for Session {
                             .reset(tokio::time::Instant::now() + AFTER_EXIT);
                     }
                     Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
-                        return Err(format!("명령이 신호({signal_name:?})로 끝났습니다: {command}"))
+                        return Err(format!(
+                            "명령이 신호({signal_name:?})로 끝났습니다: {command}"
+                        ))
                     }
                     Some(ChannelMsg::Failure) => {
                         return Err(format!("게스트가 명령 실행을 거부했습니다: {command}"))
@@ -174,7 +176,9 @@ impl Remote for Session {
                     Some(_) => {}
                 }
             }
-            code.ok_or_else(|| format!("종료 코드를 받지 못했습니다(연결이 끊겼을 수 있습니다): {command}"))
+            code.ok_or_else(|| {
+                format!("종료 코드를 받지 못했습니다(연결이 끊겼을 수 있습니다): {command}")
+            })
         })
     }
 }

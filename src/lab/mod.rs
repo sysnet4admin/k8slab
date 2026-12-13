@@ -32,6 +32,29 @@ pub struct Lab {
     /// VirtualBox 그룹. 모든 노드가 같은 그룹에 들어간다
     pub group: Option<String>,
     pub nodes: Vec<Node>,
+    /// `up` 첫 줄에 보일 실습 이름
+    pub title: Shown<Option<String>>,
+}
+
+/// `up` 화면에만 사용하는 정보. 같은 실습 환경인지 비교할 때(`convert --check` 등)는 보지 않는다
+#[derive(Debug, Clone, Default)]
+pub struct Shown<T>(pub T);
+
+impl<T> PartialEq for Shown<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> Eq for Shown<T> {}
+
+/// 노드 1대의 화면용 정보
+#[derive(Debug, Clone, Default)]
+pub struct NodeView {
+    /// 노드가 끝났을 때 다른 노드가 남아 있으면 보여 줄 안내
+    pub note: Option<String>,
+    /// 프로비저닝 항목마다 (제목, 보통 걸리는 초)
+    pub steps: Vec<(Option<String>, Option<u32>)>,
 }
 
 /// VM 1대
@@ -53,6 +76,7 @@ pub struct Node {
     pub ssh_port: Option<u16>,
     /// 적힌 순서대로 실행한다
     pub provision: Vec<Provision>,
+    pub view: Shown<NodeView>,
 }
 
 /// 프로비저닝 한 단계
@@ -219,7 +243,9 @@ pub fn first_diff(a_name: &str, a: &Lab, b_name: &str, b: &Lab) -> Option<String
             }
         }
     }
-    (a != b).then(|| format!("{a_name}의 모델과 {b_name}의 모델이 다릅니다(차이 위치를 찾지 못했습니다)"))
+    (a != b).then(|| {
+        format!("{a_name}의 모델과 {b_name}의 모델이 다릅니다(차이 위치를 찾지 못했습니다)")
+    })
 }
 
 fn show<T: ToString>(v: &Option<T>) -> String {

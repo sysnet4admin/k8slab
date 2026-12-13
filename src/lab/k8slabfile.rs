@@ -8,7 +8,7 @@
 //! 파일 작성은 직접 구현한다. 키 순서, 주석, provision의 한 줄 표기를 고정하기 위해서다. 출력은 TOML 1.0 문법만 사용한다.
 
 use super::placeholder::{self, Scope, Var};
-use super::{Lab, Node, Provision};
+use super::{Lab, Node, NodeView, Provision, Shown};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::net::Ipv4Addr;
@@ -44,6 +44,8 @@ pub struct LabT {
     pub box_url: Option<String>,
     pub box_version: Option<String>,
     pub group: Option<String>,
+    /// `up` 첫 줄에 보일 실습 이름
+    pub title: Option<String>,
 }
 
 /// `[[node]]` 하나. `count`가 있으면 노드 여러 대가 된다
@@ -60,6 +62,8 @@ pub struct NodeT {
     pub ip: Option<String>,
     pub ssh_port: Option<Num>,
     pub provision: Vec<ProvT>,
+    /// 노드가 끝났을 때 다른 노드가 남아 있으면 `up`이 보여 줄 안내
+    pub note: Option<String>,
     /// 키 옆에 적는 주석(키 이름 → `#` 포함 주석)
     pub notes: BTreeMap<String, String>,
 }
@@ -75,6 +79,10 @@ pub enum Num {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProvT {
     pub p: Provision,
+    /// `up` 화면에 스크립트 이름 대신 보일 제목
+    pub title: Option<String>,
+    /// 보통 걸리는 시간(초). 이 PC에서 걸린 시간이 쌓이기 전에 남은 시간을 어림한다
+    pub secs: Option<u32>,
     /// 줄 끝 주석(`#` 포함)
     pub comment: Option<String>,
 }
@@ -121,12 +129,17 @@ pub fn read(src: &str) -> Result<Template, String> {
     }
 
     let l = table(t.get("lab").ok_or("[lab]이 없습니다")?, "[lab]")?;
-    only_keys(l, &["box", "box_url", "box_version", "group"], "[lab]")?;
+    only_keys(
+        l,
+        &["box", "box_url", "box_version", "group", "title"],
+        "[lab]",
+    )?;
     let lab = LabT {
         box_name: string(l.get("box"), "[lab]의 box")?.ok_or("[lab]에 box가 없습니다")?,
         box_url: string(l.get("box_url"), "[lab]의 box_url")?,
         box_version: string(l.get("box_version"), "[lab]의 box_version")?,
         group: string(l.get("group"), "[lab]의 group")?,
+        title: string(l.get("title"), "[lab]의 title")?,
     };
 
     let nodes = t
@@ -155,6 +168,7 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
             "ip",
             "ssh_port",
             "provision",
+            "note",
         ],
         "[[node]]",
     )?;
@@ -178,6 +192,7 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
         ip: string(n.get("ip"), "ip")?,
         ssh_port: num(n.get("ssh_port"), "ssh_port")?,
         provision,
+        note: string(n.get("note"), "note")?,
         ..NodeT::default()
     })
 }
@@ -187,9 +202,21 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
     let p = table(v, "provision 항목")?;
     only_keys(
         p,
-        &["script", "inline", "copy", "to", "args", "env"],
+        &[
+            "script", "inline", "copy", "to", "args", "env", "title", "secs",
+        ],
         "provision 항목",
     )?;
+    let title = string(p.get("title"), "title")?;
+    let secs = match p.get("secs") {
+        None => None,
+        Some(v) => Some(
+            v.as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or("secs는 1 이상의 정수(초)여야 합니다")?,
+        ),
+    };
     let script = string(p.get("script"), "script")?;
     let inline = string(p.get("inline"), "inline")?;
     let copy = string(p.get("copy"), "copy")?;
@@ -236,7 +263,12 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
         let to = string(p.get("to"), "to")?.ok_or("copy에는 to(게스트 경로)가 필요합니다")?;
         Provision::Copy { source, to }
     };
-    Ok(ProvT { p, comment: None })
+    Ok(ProvT {
+        p,
+        title,
+        secs,
+        comment: None,
+    })
 }
 
 /// 자리표시자를 값으로 바꾸고 `count`를 펼쳐 실행 모델을 만든다
@@ -270,7 +302,9 @@ pub fn expand(t: &Template) -> Result<Lab, String> {
                 }
                 // 호스트 전용 네트워크 1개(/24)에 들어가는 수를 넘으면 오타로 본다
                 if count > MAX_COUNT {
-                    return Err(at(format!("count가 너무 큽니다: {count}({MAX_COUNT} 이하)")));
+                    return Err(at(format!(
+                        "count가 너무 큽니다: {count}({MAX_COUNT} 이하)"
+                    )));
                 }
                 for i in 1..=count {
                     let scope = Scope {
@@ -288,6 +322,7 @@ pub fn expand(t: &Template) -> Result<Lab, String> {
         box_version: s(&t.lab.box_version, "box_version")?,
         group: s(&t.lab.group, "group")?,
         nodes,
+        title: Shown(s(&t.lab.title, "title")?),
     };
     lab.validate()?;
     Ok(lab)
@@ -332,6 +367,14 @@ fn expand_node(n: &NodeT, scope: &Scope) -> Result<Node, String> {
         ip,
         ssh_port,
         provision,
+        view: Shown(NodeView {
+            note: s(&n.note)?,
+            steps: n
+                .provision
+                .iter()
+                .map(|p| Ok((s(&p.title)?, p.secs)))
+                .collect::<Result<_, String>>()?,
+        }),
     })
 }
 
@@ -405,6 +448,7 @@ pub fn write(t: &Template) -> String {
     opt(&mut s, "box_url", &t.lab.box_url, None);
     opt(&mut s, "box_version", &t.lab.box_version, None);
     opt(&mut s, "group", &t.lab.group, None);
+    opt(&mut s, "title", &t.lab.title, None);
     for n in &t.nodes {
         s.push('\n');
         for c in &n.comments {
@@ -430,7 +474,15 @@ pub fn write(t: &Template) -> String {
         if !n.provision.is_empty() {
             s.push_str("provision = [\n");
             for p in &n.provision {
-                let _ = write!(s, "  {},", provision_inline(&p.p));
+                let mut one = provision_inline(&p.p);
+                one.truncate(one.len() - 2);
+                if let Some(t) = &p.title {
+                    let _ = write!(one, ", title = {}", quote(t));
+                }
+                if let Some(n) = p.secs {
+                    let _ = write!(one, ", secs = {n}");
+                }
+                let _ = write!(s, "  {one} }},");
                 if let Some(c) = &p.comment {
                     let _ = write!(s, "  {c}");
                 }
@@ -438,6 +490,7 @@ pub fn write(t: &Template) -> String {
             }
             s.push_str("]\n");
         }
+        opt(&mut s, "note", &n.note, None);
     }
     s
 }
@@ -611,6 +664,30 @@ ssh_port = "6010{i}"
         assert_eq!(read(&write(&t)).unwrap(), t);
     }
 
+    /// 화면용 키는 읽고 다시 쓰지만 실습 환경을 비교할 때는 보지 않는다
+    #[test]
+    fn view_keys_are_shown_but_not_compared() {
+        let src = SAMPLE
+            .replace("group =", "title = \"실습 {k8s_V[0..3]}\"\ngroup =")
+            .replace(
+                "{ inline = \"echo \\\"hi\\\"\" }",
+                "{ inline = \"echo \\\"hi\\\"\", title = \"인사\", secs = 3 }",
+            )
+            .replace(
+                "name = \"cp-k8s-{k8s_V[0..5]}\"",
+                "name = \"cp-k8s-{k8s_V[0..5]}\"\nnote = \"{N}대가 남았습니다\"",
+            );
+        let t = read(&src).unwrap();
+        assert_eq!(read(&write(&t)).unwrap(), t);
+        let lab = parse(&src).unwrap();
+        assert_eq!(lab.title.0.as_deref(), Some("실습 1.35"));
+        let v = &lab.nodes[0].view.0;
+        assert_eq!(v.note.as_deref(), Some("2대가 남았습니다"));
+        assert_eq!(v.steps[1], (Some("인사".into()), Some(3)));
+        assert_eq!(lab, parse(SAMPLE).unwrap());
+        assert!(err(&src.replace("secs = 3", "secs = 0")).contains("secs"));
+    }
+
     #[test]
     fn reads_crlf_and_bom() {
         let windows = format!("\u{feff}{}", SAMPLE.replace('\n', "\r\n"));
@@ -626,6 +703,8 @@ ssh_port = "6010{i}"
                 args: vec!["a\"b\\c\nd\u{1}".into()],
                 env: [("A B".to_string(), "\t".to_string())].into(),
             },
+            title: None,
+            secs: None,
             comment: None,
         }];
         assert_eq!(read(&write(&t)).unwrap(), t);

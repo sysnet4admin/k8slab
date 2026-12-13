@@ -428,7 +428,9 @@ impl Parser {
             loop {
                 match self.bump().tok {
                     Tok::Ident(n) => params.push(n),
-                    other => return Err(self.err(format!("블록 인자 이름이 와야 합니다: {other:?}"))),
+                    other => {
+                        return Err(self.err(format!("블록 인자 이름이 와야 합니다: {other:?}")))
+                    }
                 }
                 if self.is_punct(",") {
                     self.bump();

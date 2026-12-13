@@ -36,7 +36,8 @@ pub fn status<R: Runner>(
     let message = if nodes.len() == 1 {
         describe(&last)
     } else {
-        "이 폴더의 VM 상태입니다. VM 1대의 자세한 상태는 `k8slab status <이름>`으로 확인하세요.".to_string()
+        "이 폴더의 VM 상태입니다. VM 1대의 자세한 상태는 `k8slab status <이름>`으로 확인하세요."
+            .to_string()
     };
     Ok(format!(
         "Current machine states:\n\n{}\n\n{message}\n",
@@ -356,9 +357,8 @@ mod tests {
 
         let (_, empty) = setup("status-empty");
         let out = status(&e, &empty, &lab, &["cp-k8s".into()]).unwrap();
-        assert!(
-            out.contains("cp-k8s                    not created (virtualbox)\n\nVM이 아직 없습니다")
-        );
+        assert!(out
+            .contains("cp-k8s                    not created (virtualbox)\n\nVM이 아직 없습니다"));
         assert!(awk_running(&out).is_empty());
     }
 

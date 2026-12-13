@@ -73,7 +73,11 @@ fn one(inner: &str, scope: &Scope) -> Result<String, String> {
         ));
     }
     let value = if name == "i" {
-        Var::Int(scope.i.ok_or("{i}는 count가 있는 노드에서만 사용할 수 있습니다")?)
+        Var::Int(
+            scope
+                .i
+                .ok_or("{i}는 count가 있는 노드에서만 사용할 수 있습니다")?,
+        )
     } else {
         scope
             .vars

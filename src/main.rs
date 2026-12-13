@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use k8slab::{boxes, guest, lab, manage, ssh, sshcmd, up, vagrantfile, vbox};
+use k8slab::{boxes, guest, lab, manage, progress, ssh, sshcmd, up, vagrantfile, vbox};
 
 /// 강의와 책의 실습 폴더를 읽어 VirtualBox에 쿠버네티스 실습 환경을 만든다(베이그런트 없이).
 #[derive(Parser)]
@@ -318,7 +318,9 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
         connect: Box::new(move |p| {
             Ok(Box::new(ssh::Session::connect(p, keepalive)?) as Box<dyn guest::Remote>)
         }),
-        print: Box::new(|line| println!("{line}")),
+        ui: Box::new(progress::Progress::stdout(
+            boxes::data_dir().map(|d| d.join("timings.json")),
+        )),
         now: Box::new(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -334,8 +336,10 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             println!("{msg}");
             println!();
             if !std::io::stdin().is_terminal() {
-                println!("입력이 터미널이 아니라 묻지 않고 진행합니다.
-");
+                println!(
+                    "입력이 터미널이 아니라 묻지 않고 진행합니다.
+"
+                );
                 return true;
             }
             print!("그대로 진행하시겠습니까? [Y/n] ");

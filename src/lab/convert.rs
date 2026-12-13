@@ -99,7 +99,7 @@ impl<'a> Top<'a> {
                     }
                     if name == "i" {
                         return Err(
-                            "변수 이름 i는 k8slabfile에서 count의 순번이라 옮길 수 없습니다".into()
+                            "변수 이름 i는 k8slabfile에서 count의 순번이라 옮길 수 없습니다".into(),
                         );
                     }
                     if is_uname(e) {
@@ -125,10 +125,15 @@ impl<'a> Top<'a> {
                         .ok_or("Vagrant.configure 블록에 인자가 없습니다")?;
                     configure = Some((config.clone(), b.body.as_slice(), *line));
                 }
-                _ => return Err("최상위에는 변수 정의와 Vagrant.configure만 옮길 수 있습니다".into()),
+                _ => {
+                    return Err(
+                        "최상위에는 변수 정의와 Vagrant.configure만 옮길 수 있습니다".into(),
+                    )
+                }
             }
         }
-        let (config, body, configure_line) = configure.ok_or("Vagrant.configure를 찾지 못했습니다")?;
+        let (config, body, configure_line) =
+            configure.ok_or("Vagrant.configure를 찾지 못했습니다")?;
         let mut top = Top {
             values,
             arch_var,
@@ -573,7 +578,12 @@ impl<'a> Pass<'a> {
                 "provision" => {
                     let p = self.provision(args, kwargs)?;
                     let comment = self.trailing(*line);
-                    acc.node.provision.push(ProvT { p, comment });
+                    acc.node.provision.push(ProvT {
+                        p,
+                        title: None,
+                        secs: None,
+                        comment,
+                    });
                     Ok(())
                 }
                 other => Err(format!("vm.{other}: 옮길 수 없습니다")),
@@ -706,7 +716,9 @@ impl<'a> Pass<'a> {
                     match k.as_str() {
                         "guest" if matches!(v, Expr::Int(22)) => {}
                         "guest" => {
-                            return Err("게스트 22번(SSH) 외의 포트 포워딩은 옮길 수 없습니다".into())
+                            return Err(
+                                "게스트 22번(SSH) 외의 포트 포워딩은 옮길 수 없습니다".into()
+                            )
                         }
                         "host" => host = Some(self.num(v)?),
                         "auto_correct" => {}
@@ -783,7 +795,9 @@ impl<'a> Pass<'a> {
                     }
                     (None, Some(inline)) => {
                         if get("args").is_some() || get("env").is_some() {
-                            return Err("inline에 args나 env를 지정하는 경우는 옮길 수 없습니다".into());
+                            return Err(
+                                "inline에 args나 env를 지정하는 경우는 옮길 수 없습니다".into()
+                            );
                         }
                         Ok(Provision::Inline {
                             command: self.text(inline)?,
@@ -917,7 +931,9 @@ impl<'a> Pass<'a> {
                 ));
             }
             if self.count_var.as_deref() == Some(v) {
-                return Err(format!("반복 변수 {v}의 값을 고정할 수 없습니다(k8slab 버그)"));
+                return Err(format!(
+                    "반복 변수 {v}의 값을 고정할 수 없습니다(k8slab 버그)"
+                ));
             }
             return self
                 .top
@@ -1049,6 +1065,7 @@ impl<'a> Pass<'a> {
                 box_url,
                 box_version,
                 group,
+                title: None,
             },
             nodes: accs.into_iter().map(|a| a.node).collect(),
         };
@@ -1098,6 +1115,8 @@ fn merge(arm: Pair, x86: Pair) -> Result<(Template, Vec<String>, HashSet<usize>)
                 .iter()
                 .map(|p| ProvT {
                     p: p.p.clone(),
+                    title: p.title.clone(),
+                    secs: p.secs,
                     comment: None,
                 })
                 .collect(),

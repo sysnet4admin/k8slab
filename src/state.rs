@@ -54,6 +54,18 @@ fn dir_of(lab: &Path) -> PathBuf {
     lab.join(".k8slab")
 }
 
+/// `.k8slab/`을 만든다. 안에 모든 파일을 무시하는 `.gitignore`도 둔다(강의 저장소는 `.vagrant/`만 무시한다)
+pub fn ensure_dir(lab: &Path) -> Result<PathBuf, String> {
+    let dir = dir_of(lab);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "*\n")
+            .map_err(|e| format!("{} 저장 실패: {e}", ignore.display()))?;
+    }
+    Ok(dir)
+}
+
 impl State {
     /// 없으면 빈 상태
     pub fn load(lab: &Path) -> Result<State, String> {
@@ -91,15 +103,9 @@ impl State {
         Ok(State { nodes })
     }
 
-    /// 저장한다. `.k8slab/` 안에 모든 파일을 무시하는 `.gitignore`도 둔다(강의 저장소는 `.vagrant/`만 무시한다)
+    /// 저장한다
     pub fn save(&self, lab: &Path) -> Result<(), String> {
-        let dir = dir_of(lab);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() {
-            std::fs::write(&ignore, "*\n")
-                .map_err(|e| format!("{} 저장 실패: {e}", ignore.display()))?;
-        }
+        let dir = ensure_dir(lab)?;
         let mut nodes = Map::new();
         for (name, n) in &self.nodes {
             nodes.insert(

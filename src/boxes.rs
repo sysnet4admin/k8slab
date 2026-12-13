@@ -210,7 +210,7 @@ pub fn choose(catalog: &str, version: Option<&str>, arch: &str) -> Result<Remote
 }
 
 /// 오류와 그 원인을 모두 차례로 적는다. tar 오류는 연결 종료나 디스크 부족 같은 원인을 따로 갖고 있다
-fn chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn chain(e: &dyn std::error::Error) -> String {
     let mut s = e.to_string();
     let mut cur = e.source();
     while let Some(c) = cur {
@@ -265,7 +265,12 @@ fn proxy_for(url: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     scheme.or_else(|| get(&["all_proxy", "ALL_PROXY"]))
 }
 
-fn agent(url: &str) -> Result<ureq::Agent, String> {
+/// box와 카탈로그를 받을 때 기다리는 시간. 받는 도중 60초 동안 아무것도 오지 않으면 멈춘다
+const CONNECT: Duration = Duration::from_secs(30);
+const READ: Duration = Duration::from_secs(60);
+
+/// `connect`는 접속을, `read`는 받는 도중 아무것도 오지 않는 것을 기다리는 시간이다
+pub(crate) fn agent(url: &str, connect: Duration, read: Duration) -> Result<ureq::Agent, String> {
     let proxy = match proxy_for(url, &|k| std::env::var(k).ok()) {
         Some(p) => Some(
             ureq::Proxy::new(&p).map_err(|e| format!("프록시 설정({p})을 읽지 못했습니다: {e}"))?,
@@ -278,9 +283,8 @@ fn agent(url: &str) -> Result<ureq::Agent, String> {
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
         .build();
     Ok(ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(30)))
-        // 받는 도중 60초 동안 아무것도 오지 않으면 멈춘다
-        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_connect(Some(connect))
+        .timeout_per_read(Some(read))
         .user_agent(format!("k8slab/{}", env!("CARGO_PKG_VERSION")))
         .proxy(proxy)
         .tls_config(tls)
@@ -301,7 +305,7 @@ pub fn fetch(
     let url = box_url
         .map(String::from)
         .unwrap_or_else(|| format!("{CATALOG_BASE}/{name}"));
-    let catalog = agent(&url)?
+    let catalog = agent(&url, CONNECT, READ)?
         .get(&url)
         .header("Accept", "application/json")
         .call()
@@ -378,7 +382,7 @@ fn download(
         std::fs::remove_dir_all(dest)
             .map_err(|e| format!("{} 지우기 실패: {e}", dest.display()))?;
     }
-    let agent = agent(&remote.url)?;
+    let agent = agent(&remote.url, CONNECT, READ)?;
     let mut resp = agent
         .get(&remote.url)
         .call()

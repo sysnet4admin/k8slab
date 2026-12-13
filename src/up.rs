@@ -164,6 +164,11 @@ fn confirm_hypervisor<R: Runner>(env: &Env<R>) -> Result<(), String> {
     }
 }
 
+/// 실습 폴더인지(k8slabfile이나 Vagrantfile이 있는지)
+pub fn has_lab(dir: &Path) -> bool {
+    dir.join("k8slabfile").is_file() || dir.join("Vagrantfile").is_file()
+}
+
 /// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
 pub fn load_lab(dir: &Path) -> Result<Lab, String> {
     let read = |p: &Path| {
@@ -180,7 +185,7 @@ pub fn load_lab(dir: &Path) -> Result<Lab, String> {
             .map_err(|e| format!("{}: {e}", v.display()));
     }
     Err(format!(
-        "{}에 k8slabfile도 Vagrantfile도 없습니다",
+        "{}에 k8slabfile도 Vagrantfile도 없습니다. 실습 폴더에서 실행하세요",
         dir.display()
     ))
 }

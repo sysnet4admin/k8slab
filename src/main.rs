@@ -2,9 +2,11 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use k8slab::{boxes, guest, lab, manage, progress, ssh, sshcmd, up, vagrantfile, vbox};
+use k8slab::{
+    boxes, default_lab, guest, lab, manage, progress, ssh, sshcmd, up, vagrantfile, vbox,
+};
 
-/// 강의와 책의 실습 폴더를 읽어 VirtualBox에 쿠버네티스 실습 환경을 만든다(베이그런트 없이).
+/// 강의와 책의 실습 폴더를 읽어 VirtualBox에 쿠버네티스 실습 환경을 만듭니다(베이그런트 없이).
 #[derive(Parser)]
 #[command(name = "k8slab", version)]
 struct Cli {
@@ -14,60 +16,65 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 이 폴더의 k8slabfile(없으면 Vagrantfile)대로 VM을 만들어 부팅하고 처음 1번 프로비저닝한다
+    /// 이 폴더의 k8slabfile(없으면 Vagrantfile)대로 VM을 만들어 부팅하고 처음 1번 프로비저닝합니다
+    ///
+    /// 설정 파일이 없는 폴더에서는 기본 실습(검증된 최신 쿠버네티스 4노드)을 만들지 묻습니다.
+    /// `k8slab up default`도 같습니다.
     Up {
         /// 올릴 노드 이름. 생략하면 모두
         names: Vec<String>,
-        /// 프로비저닝하지 않는다
+        /// 프로비저닝하지 않습니다
         #[arg(long)]
         no_provision: bool,
     },
-    /// VM을 종료한다. 정상 종료를 60초 기다린 뒤에도 켜져 있으면 전원을 끊는다
+    /// 기본 실습의 k8slabfile과 스크립트를 이 폴더에 만듭니다. VM은 만들지 않습니다
+    Init,
+    /// VM을 종료합니다. 정상 종료를 60초 기다린 뒤에도 켜져 있으면 전원을 끊습니다
     Halt {
         /// 종료할 노드 이름. 생략하면 모두
         names: Vec<String>,
-        /// 정상 종료를 기다리지 않고 바로 전원을 끊는다
+        /// 정상 종료를 기다리지 않고 바로 전원을 끊습니다
         #[arg(short, long)]
         force: bool,
     },
-    /// VM과 디스크를 지운다
+    /// VM과 디스크를 지웁니다
     Destroy {
         /// 지울 노드 이름. 생략하면 모두
         names: Vec<String>,
-        /// 묻지 않고 지운다
+        /// 묻지 않고 지웁니다
         #[arg(short, long)]
         force: bool,
     },
-    /// VM 상태를 보여 준다
+    /// VM 상태를 보여 줍니다
     Status {
         /// 노드 이름. 생략하면 모두
         names: Vec<String>,
     },
-    /// VM에 SSH로 접속한다. 시스템의 ssh 클라이언트를 사용한다
+    /// VM에 SSH로 접속합니다. 시스템의 ssh 클라이언트를 사용합니다
     Ssh {
-        /// 노드 이름. 노드가 1대면 생략할 수 있다
+        /// 노드 이름. 노드가 1대면 생략할 수 있습니다
         name: Option<String>,
-        /// 이 명령만 실행하고 그 종료 코드로 끝난다
+        /// 이 명령만 실행하고 그 종료 코드로 끝납니다
         #[arg(short, long)]
         command: Option<String>,
     },
     /// VM 스냅숏
     #[command(subcommand)]
     Snapshot(Snap),
-    /// Vagrantfile을 k8slabfile로 바꾼다
+    /// Vagrantfile을 k8slabfile로 바꿉니다
     Convert {
-        /// 실습 폴더. 이 폴더의 Vagrantfile을 읽고 같은 폴더의 k8slabfile을 작성하거나 비교한다
+        /// 실습 폴더. 이 폴더의 Vagrantfile을 읽고 같은 폴더의 k8slabfile을 작성하거나 비교합니다
         #[arg(default_value = ".")]
         dir: PathBuf,
-        /// 이미 있는 k8slabfile을 덮어쓴다
+        /// 이미 있는 k8slabfile을 덮어씁니다
         #[arg(long, conflicts_with = "check")]
         force: bool,
-        /// 파일을 작성하지 않고 k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인한다.
-        /// 같으면 0, 다르면 1, 읽거나 바꾸지 못하면 2로 끝난다
+        /// 파일을 작성하지 않고 k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인합니다.
+        /// 같으면 0, 다르면 1, 읽거나 바꾸지 못하면 2로 끝납니다
         #[arg(long)]
         check: bool,
     },
-    /// Vagrantfile 해석 결과를 JSON으로 보여 준다(해석기 확인용, k8slabfile은 읽지 않는다)
+    /// Vagrantfile 해석 결과를 JSON으로 보여 줍니다(해석기 확인용, k8slabfile은 읽지 않습니다)
     Plan {
         /// Vagrantfile 경로
         #[arg(short, long, default_value = "Vagrantfile")]
@@ -80,24 +87,24 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum Snap {
-    /// 스냅숏을 만든다. VM 이름을 생략하면 모든 VM에 같은 이름으로 만든다
+    /// 스냅숏을 만듭니다. VM 이름을 생략하면 모든 VM에 같은 이름으로 만듭니다
     Save {
         /// [VM] <스냅숏 이름>
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
-        /// 같은 이름의 스냅숏이 있으면 지우고 다시 만든다
+        /// 같은 이름의 스냅숏이 있으면 지우고 다시 만듭니다
         #[arg(short, long)]
         force: bool,
     },
-    /// 스냅숏으로 되돌리고 다시 시작한다
+    /// 스냅숏으로 되돌리고 다시 시작합니다
     Restore {
         /// [VM] <스냅숏 이름>
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
-        /// 프로비저닝하지 않는다
+        /// 프로비저닝하지 않습니다
         #[arg(long)]
         no_provision: bool,
-        /// 되돌린 뒤 시작하지 않는다
+        /// 되돌린 뒤 시작하지 않습니다
         #[arg(long)]
         no_start: bool,
     },
@@ -123,21 +130,31 @@ fn done(r: Result<(), String>) -> ExitCode {
 fn with_lab<T>(
     f: impl FnOnce(&up::Env<vbox::VBoxManage>, &Path, &lab::Lab) -> Result<T, String>,
 ) -> Result<T, String> {
-    if !cfg!(any(target_os = "macos", windows)) {
-        return Err("k8slab은 Windows와 macOS에서만 VM을 다룹니다".into());
-    }
-    let dir = std::env::current_dir().map_err(|e| format!("현재 폴더를 읽지 못했습니다: {e}"))?;
+    supported()?;
+    let dir = cwd()?;
     let lab = up::load_lab(&dir)?;
     f(&env()?, &dir, &lab)
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match cli.cmd {
-        Cmd::Up {
-            names,
-            no_provision,
-        } => done(with_lab(|e, d, l| {
+fn supported() -> Result<(), String> {
+    if cfg!(any(target_os = "macos", windows)) {
+        Ok(())
+    } else {
+        Err("k8slab은 Windows와 macOS에서만 VM을 다룹니다".into())
+    }
+}
+
+fn cwd() -> Result<PathBuf, String> {
+    std::env::current_dir().map_err(|e| format!("현재 폴더를 읽지 못했습니다: {e}"))
+}
+
+/// `up`. 설정 파일이 없는 폴더에서 이름 없이(또는 `default`로) 실행하면 기본 실습을 만들어 시작한다. 설정 파일이 있으면
+/// `default`도 노드 이름이다(define이 없는 Vagrantfile의 노드)
+fn up_cmd(names: Vec<String>, no_provision: bool) -> Result<(), String> {
+    let cwd = cwd()?;
+    let default = names.is_empty() || names == ["default"];
+    if up::has_lab(&cwd) || !default {
+        return with_lab(|e, d, l| {
             up::up(
                 e,
                 d,
@@ -147,7 +164,82 @@ fn main() -> ExitCode {
                     no_provision,
                 },
             )
-        })),
+        });
+    }
+    supported()?;
+    // VirtualBox가 없으면 파일을 만들기 전에 알린다
+    let env = env()?;
+    let place = default_lab::place_here(&cwd)?;
+    let dir = default_lab::for_up(place, default_lab::URL, &ask_create, &cwd)?;
+    println!();
+    let r = up::load_lab(&dir).and_then(|lab| {
+        up::up(
+            &env,
+            &dir,
+            &lab,
+            &up::Options {
+                names: Vec::new(),
+                no_provision,
+            },
+        )
+    });
+    if let Some(rel) = below(&dir, &cwd) {
+        println!("\n다음 명령(status, ssh, halt, destroy)은 이 폴더에서 실행하세요.\n  cd {rel}");
+    }
+    r
+}
+
+fn init() -> Result<(), String> {
+    let cwd = cwd()?;
+    if up::has_lab(&cwd) {
+        return Err("이 폴더에 이미 k8slabfile이나 Vagrantfile이 있습니다".into());
+    }
+    let place = default_lab::place_here(&cwd)?;
+    let (dir, t) = default_lab::for_init(place, default_lab::URL, &ask_create, &cwd)?;
+    if let Some(e) = &t.fallback {
+        println!("최신 구성을 받지 못해 k8slab에 들어 있는 구성을 사용합니다.\n  ({e})\n");
+    }
+    println!("기본 실습 파일을 만들었습니다: {}", dir.display());
+    for (name, _) in &t.files {
+        println!("  {name}");
+    }
+    println!("\n시작하려면 아래를 실행하세요.");
+    if let Some(rel) = below(&dir, &cwd) {
+        println!("  cd {rel}");
+    }
+    println!("  k8slab up");
+    Ok(())
+}
+
+/// `cwd`와 다른 폴더이면 `cd`에 넘길 경로
+fn below(dir: &Path, cwd: &Path) -> Option<String> {
+    (dir != cwd).then(|| dir.strip_prefix(cwd).unwrap_or(dir).display().to_string())
+}
+
+/// 기본 실습을 만들지 묻는다. 엉뚱한 폴더에서 실수로 실행해도 만들지 않도록 기본은 아니오다
+fn ask_create(notice: &str, question: &str) -> Result<bool, String> {
+    use std::io::{IsTerminal, Write};
+    println!("{notice}\n");
+    if !std::io::stdin().is_terminal() {
+        return Err("입력이 터미널이 아니라 만들지 않았습니다. 빈 폴더에서 k8slab init을 실행한 뒤 k8slab up을 실행하세요".into());
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut a = String::new();
+    std::io::stdin()
+        .read_line(&mut a)
+        .map_err(|e| format!("입력을 읽지 못했습니다: {e}"))?;
+    Ok(matches!(a.trim(), "y" | "Y" | "yes" | "YES"))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Up {
+            names,
+            no_provision,
+        } => done(up_cmd(names, no_provision)),
+        Cmd::Init => done(init()),
         Cmd::Halt { names, force } => {
             done(with_lab(|e, d, l| manage::halt(e, d, l, &names, force)))
         }

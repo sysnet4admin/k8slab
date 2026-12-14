@@ -65,7 +65,7 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}번째 줄: {}", self.line, self.msg)
+        write!(f, "line {}: {}", self.line, self.msg)
     }
 }
 
@@ -77,7 +77,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Vec<Stmt>, ParseError> {
     };
     let body = p.stmts(&[])?;
     if !matches!(p.cur(), Tok::Eof) {
-        return Err(p.err("여기서 끝나야 합니다"));
+        return Err(p.err("expected end of file"));
     }
     Ok(body)
 }
@@ -109,7 +109,7 @@ impl Parser {
     fn err(&self, msg: impl Into<String>) -> ParseError {
         ParseError {
             line: self.line(),
-            msg: format!("{} (만난 토큰: {:?})", msg.into(), self.cur()),
+            msg: format!("{} (found token: {:?})", msg.into(), self.cur()),
         }
     }
     fn is_punct(&self, p: &str) -> bool {
@@ -123,7 +123,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            Err(self.err(format!("`{p}`가 와야 합니다")))
+            Err(self.err(format!("expected `{p}`")))
         }
     }
     fn expect_kw(&mut self, k: &str) -> Result<(), ParseError> {
@@ -131,7 +131,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            Err(self.err(format!("`{k}`가 와야 합니다")))
+            Err(self.err(format!("expected `{k}`")))
         }
     }
     fn skip_newlines(&mut self) {
@@ -160,7 +160,7 @@ impl Parser {
             if !(matches!(self.cur(), Tok::Newline | Tok::Eof)
                 || stop.iter().any(|k| self.is_kw(k)))
             {
-                return Err(self.err("문장이 여기서 끝나야 합니다"));
+                return Err(self.err("expected end of statement"));
             }
         }
     }
@@ -206,7 +206,7 @@ impl Parser {
                 }
                 _ => Err(ParseError {
                     line,
-                    msg: "대입할 수 없는 대상입니다".into(),
+                    msg: "invalid assignment target".into(),
                 }),
             };
         }
@@ -287,14 +287,14 @@ impl Parser {
                         // `a.b:`는 문법에 없다
                         return Err(ParseError {
                             line,
-                            msg: format!("메서드 이름 뒤에 `:`가 왔습니다: {n}"),
+                            msg: format!("unexpected `:` after method name: {n}"),
                         });
                     }
                     Tok::Kw(k) => k.to_string(),
                     other => {
                         return Err(ParseError {
                             line,
-                            msg: format!("메서드 이름이 와야 합니다: {other:?}"),
+                            msg: format!("expected a method name (found token: {other:?})"),
                         })
                     }
                 };
@@ -429,7 +429,7 @@ impl Parser {
                 match self.bump().tok {
                     Tok::Ident(n) => params.push(n),
                     other => {
-                        return Err(self.err(format!("블록 인자 이름이 와야 합니다: {other:?}")))
+                        return Err(self.err(format!("expected a block parameter name: {other:?}")))
                     }
                 }
                 if self.is_punct(",") {
@@ -484,7 +484,9 @@ impl Parser {
                             };
                             let e = sub.expr()?;
                             if !matches!(sub.cur(), Tok::Eof) {
-                                return Err(sub.err("#{ ... } 안에는 식 하나만 둡니다"));
+                                return Err(
+                                    sub.err("only one expression is allowed inside #{ ... }")
+                                );
                             }
                             segs.push(StrSeg::Expr(e));
                         }
@@ -542,7 +544,7 @@ impl Parser {
             other => {
                 return Err(ParseError {
                     line,
-                    msg: format!("식이 와야 합니다: {other:?}"),
+                    msg: format!("expected an expression (found token: {other:?})"),
                 })
             }
         })

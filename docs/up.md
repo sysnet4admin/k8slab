@@ -308,7 +308,7 @@ Windows 샌드박스, 메모리 무결성, Credential Guard)마다 권장 값(�
 Guard는 `DeviceGuard\Scenarios` 레지스트리. 관리자 권한 없이 약 1.5초). 켜진 설정을 찾지 못하면 bcdedit의 `hypervisorlaunchtype`
 같은 다른 설정일 수 있다고 알린다. 입력이 터미널이 아니면(스크립트에서 실행) 묻지 않고 진행한다. 안내는 apt, terraform처럼 표(설정, 지금, 권장)와 "그대로 진행하면", "권장 상태로 바꾸려면"
 절을 빈 줄로 나누고 질문은 빈 줄 뒤에 따로 둔다. 줄은 80칸(한글 2칸) 안으로 두고 시험으로 확인한다. `up`이 끝날 때의 reboot 안내도
-Homebrew의 Caveats처럼 "==> 알아 둘 점"으로 따로 보여 주고 실행할 명령을 들여쓴 줄로 보여 준다(0.1.2).
+Homebrew의 Caveats처럼 "==> Note"로 따로 보여 주고 실행할 명령을 들여쓴 줄로 보여 준다(0.1.2).
 
 이때 VirtualBox 7.2.8은 APIC를 직접 흉내 내고(VBox.log의 `APIC emulation mode: VirtualBox`, x2APIC 없음) CPU 사이 인터럽트(IPI)가
 제때 전달되지 않는 때가 있다. 그러면 CPU가 여러 개인 VM에서 두 가지가 생긴다(Windows 10, i3-7100U에서 확인, 베이그런트도 같다).

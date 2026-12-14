@@ -1,14 +1,14 @@
-# k8slab 기본 실습입니다. 설정 파일이 없는 폴더에서 `k8slab up`이나 `k8slab up default`를 실행하면 이 파일로 만듭니다.
-# learning.kit B.001/U(All-in-one)와 같은 구성을 검증된 최신 버전으로 만듭니다.
-# 쿠버네티스와 containerd는 마이너 버전만 적고 설치할 때 그 마이너의 가장 높은 패치를 받습니다.
+# The k8slab default lab. Running `k8slab up` or `k8slab up default` in a folder without a config file creates it from
+# this file. It has the same setup as learning.kit B.001/U (All-in-one), with the latest verified versions.
+# Kubernetes and containerd list only the minor version; installation picks the highest patch of that minor.
 
 [vars]
-N = 3                  # 워커 수
-k8s_minor = "1.37"     # Kubernetes(패치는 설치할 때 최신)
-ctrd_minor = "2.4"     # containerd(패치는 설치할 때 최신)
+N = 3                  # Number of workers
+k8s_minor = "1.37"     # Kubernetes (latest patch at install time)
+ctrd_minor = "2.4"     # containerd (latest patch at install time)
 calico_V = "3.33.1"    # Calico
 metallb_V = "0.16.2"   # MetalLB
-gwapi_V = "1.7.0"      # Gateway API(NGINX Gateway Fabric이 요구하는 버전)
+gwapi_V = "1.7.0"      # Gateway API (version NGINX Gateway Fabric needs)
 ngf_V = "2.9.2"        # NGINX Gateway Fabric
 metrics_V = "0.9.1"    # Metrics Server
 csi_nfs_V = "4.13.6"   # csi-driver-nfs
@@ -18,7 +18,7 @@ helm_V = "4.3.3"       # Helm
 box = "sysnet4admin/Ubuntu-k8s"
 box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
 group = "/k8slab-default"
-title = "기본 실습(Kubernetes {k8s_minor})"
+title = "Default lab (Kubernetes {k8s_minor})"
 
 #====================#
 # Control-Plane Node #
@@ -32,13 +32,13 @@ memory = 4096
 ip = "192.168.1.10"
 ssh_port = 60010
 provision = [
-  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "기본 환경 설정", secs = 1 },
-  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "CP"], title = "쿠버네티스와 containerd 설치", secs = 35 },
-  { script = "controlplane_node.sh", args = ["{calico_V}"], title = "컨트롤 플레인 초기화, Calico", secs = 25 },
-  { script = "extra_k8s_pkgs.sh", args = ["{helm_V}", "{metallb_V}", "{gwapi_V}", "{ngf_V}", "{metrics_V}", "{csi_nfs_V}"], title = "MetalLB, Gateway, NFS 등 추가 구성", secs = 10 },
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "CP"], title = "Install Kubernetes and containerd", secs = 35 },
+  { script = "controlplane_node.sh", args = ["{calico_V}"], title = "Initialize control plane and Calico", secs = 25 },
+  { script = "extra_k8s_pkgs.sh", args = ["{helm_V}", "{metallb_V}", "{gwapi_V}", "{ngf_V}", "{metrics_V}", "{csi_nfs_V}"], title = "Add MetalLB, Gateway, NFS and more", secs = 10 },
 ]
 note = """
-클러스터가 준비됐습니다. 워커를 기다리는 동안 다른 터미널에서 먼저 들어가 볼 수 있습니다.
+The cluster is ready. While the workers join, you can log in from another terminal:
   k8slab ssh cp-k8s"""
 
 #==============#
@@ -54,7 +54,7 @@ memory = 2048
 ip = "192.168.1.10{i}"
 ssh_port = "6010{i}"
 provision = [
-  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "기본 환경 설정", secs = 1 },
-  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W"], title = "쿠버네티스와 containerd 설치", secs = 50 },
-  { script = "worker_nodes.sh", title = "클러스터에 추가", secs = 1 },
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W"], title = "Install Kubernetes and containerd", secs = 50 },
+  { script = "worker_nodes.sh", title = "Join the cluster", secs = 1 },
 ]

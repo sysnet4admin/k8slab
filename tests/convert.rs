@@ -282,12 +282,12 @@ fn check_reports_first_difference() {
         args[0] = "2".into();
     }
     let d = lab::first_diff("k8slabfile", &got, "Vagrantfile", &want).unwrap();
-    assert!(d.contains("provision 1번째"), "{d}");
+    assert!(d.contains("provision #1"), "{d}");
 
     let mut got = want.clone();
     got.nodes.swap(1, 2);
     let d = lab::first_diff("k8slabfile", &got, "Vagrantfile", &want).unwrap();
-    assert!(d.contains("순서"), "{d}");
+    assert!(d.contains("order"), "{d}");
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn rejects_what_it_cannot_carry() {
         ),
         (
             base.replacen("disabled: true", "disabled: false", 1),
-            "공유 폴더",
+            "synced folders",
         ),
         (
             base.replacen("vb.cpus = 2", "vb.cpus = 2\n        vb.gui = true", 1),
@@ -312,8 +312,8 @@ fn rejects_what_it_cannot_carry() {
         ),
         (base.replacen("(1..N).each", "(1...N).each", 1), "..."),
         (base.replacen("\"cp-k8s\"", "\"cp-{k8s}\"", 1), "{"),
-        (base.replacen("N = 3", "N = 3\nN = 4", 1), "다시 대입"),
-        (base.replacen("N = 3", "N = 3\ni = 1", 1), "count의 순번"),
+        (base.replacen("N = 3", "N = 3\nN = 4", 1), "reassignment"),
+        (base.replacen("N = 3", "N = 3\ni = 1", 1), "count index"),
         (
             base.replacen(
                 "do |config|",
@@ -332,7 +332,7 @@ fn rejects_what_it_cannot_carry() {
         ),
         (
             base.replacen("k8s_V[0..5]", "k8s_V[0...5]", 1),
-            "[vars]에 두는 변수",
+            "kept in [vars]",
         ),
     ];
     for (s, what) in bad {
@@ -349,13 +349,13 @@ fn reports_notes() {
     // 베이그런트 기본 템플릿의 안내 주석은 이어진 묶음마다 1개로 알린다
     let n = notes("_Book_k8sInfra/ch2/2.1.3");
     assert_eq!(
-        n.iter().filter(|x| x.contains("옮기지 않은 주석")).count(),
+        n.iter().filter(|x| x.contains("not copied")).count(),
         2,
         "{n:?}"
     );
     // ARCH와 그 바로 위 주석은 옮기지 않고 알린다
     let n = notes("_Lecture_prom_learning.kit/ch9/9.2/0.vagrantup-harbor+");
-    assert!(n.iter().any(|x| x.contains("ARCH(uname -m)")), "{n:?}");
+    assert!(n.iter().any(|x| x.contains("ARCH (uname -m)")), "{n:?}");
     assert!(n.iter().any(|x| x.contains("grab OS arch")), "{n:?}");
     // if 줄 끝의 주석은 옮길 곳이 없어 알린다
     let n = notes("_Book_k8sInfra/ch7/7.5.3/add-node4");

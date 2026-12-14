@@ -269,7 +269,7 @@ impl Board {
         self.tail.clear();
         self.detail = None;
         self.log(&format!(
-            "==> {}{} 완료({})",
+            "==> {}{} done ({})",
             prefix(&step.node),
             step.label,
             human(took)
@@ -281,7 +281,7 @@ impl Board {
             self.draw();
         } else {
             self.write(&format!(
-                "==> {}{} 완료({})",
+                "==> {}{} done ({})",
                 prefix(&step.node),
                 step.label,
                 human(took)
@@ -297,11 +297,11 @@ impl Board {
             let took = now.saturating_sub(at);
             *status = Status::Failed(took);
             let step = step.clone();
-            let failed = format!("{} 실패({})", step.label, human(took));
+            let failed = format!("{} failed ({})", step.label, human(took));
             self.log(&format!("==> {}{failed}", prefix(&step.node)));
             if self.size.is_some() {
                 let mark = if self.unicode { "✗" } else { "x" };
-                let line = self.step_line(mark, &step, &format!("실패 {}", human(took)));
+                let line = self.step_line(mark, &step, &format!("failed after {}", human(took)));
                 self.write(&line);
                 for l in std::mem::take(&mut self.tail) {
                     self.write(&format!("     {l}"));
@@ -319,10 +319,10 @@ impl Board {
         self.erase();
         let took = self
             .began
-            .map(|b| format!("({})", human(self.now().saturating_sub(b))))
+            .map(|b| format!(" in {}", human(self.now().saturating_sub(b))))
             .unwrap_or_default();
         self.steps.clear();
-        let mut all = vec![format!("끝났습니다{took}. {what}")];
+        let mut all = vec![format!("Done{took} ({what})")];
         all.append(&mut self.kept);
         all.extend(lines.iter().cloned());
         self.log(&all.join("\n"));
@@ -337,7 +337,7 @@ impl Board {
 
     fn show_log_path(&mut self) {
         if let Some(p) = self.log_path.take() {
-            self.write(&format!("전체 출력: {}", p.display()));
+            self.write(&format!("Full output: {}", p.display()));
         }
     }
 
@@ -355,7 +355,7 @@ impl Board {
             let (step, status) = &self.steps[i];
             let Status::Running(at) = *status else { return };
             let line = format!(
-                "    {}{}째 실행 중입니다(출력 없음)",
+                "    {}Still running after {} (no output)",
                 if step.node.is_empty() {
                     String::new()
                 } else {
@@ -447,11 +447,11 @@ impl Board {
             };
             let mut time = clock(now.saturating_sub(at));
             if let Some(e) = step.expect {
-                time += &format!(" / 보통 {}", human(round(e)));
+                time += &format!(" / usually {}", human(round(e)));
             }
             let quiet = now.saturating_sub(self.last_output);
             if quiet >= QUIET {
-                time += &format!("  (마지막 출력 {} 전)", clock(quiet));
+                time += &format!("  (last output {} ago)", clock(quiet));
             }
             let spin = ["|", "/", "-", "\\"][self.spin % 4];
             l.push(fit(&self.step_line(spin, step, &time), cols));
@@ -477,7 +477,7 @@ impl Board {
             if Some(&step.node) == here.as_ref() || here.is_none() {
                 let time = step
                     .expect
-                    .map(|e| format!("보통 {}", human(round(e))))
+                    .map(|e| format!("usually {}", human(round(e))))
                     .unwrap_or_default();
                 pending.push(self.step_line(dot, step, &time));
                 k += 1;
@@ -493,10 +493,10 @@ impl Board {
                 .iter()
                 .map(|(s, _)| s.expect)
                 .sum::<Option<Duration>>()
-                .map(|e| format!("보통 {}", human(round(e))))
+                .map(|e| format!("usually {}", human(round(e))))
                 .unwrap_or_default();
             let group = Step {
-                label: format!("대기({}단계)", rest.len()),
+                label: format!("Waiting ({})", count(rest.len(), "step", "steps")),
                 ..step.clone()
             };
             pending.push(self.step_line(dot, &group, &time));
@@ -505,7 +505,7 @@ impl Board {
         if pending.len() > room {
             let more = pending.len() - room.saturating_sub(1);
             pending.truncate(room.saturating_sub(1));
-            pending.push(format!(" {dot} 그 밖에 {more}줄"));
+            pending.push(format!(" {dot} {}", count(more, "more line", "more lines")));
         }
         l.extend(
             pending
@@ -527,10 +527,11 @@ impl Board {
             .filter(|(_, s)| matches!(s, Status::Done(_)))
             .count();
         let Some(left) = self.remaining(now) else {
+            let total = self.steps.len();
             return format!(
-                " {} 지남, {finished}/{}단계",
+                " {} elapsed, {finished}/{total} {}",
                 clock(passed),
-                self.steps.len()
+                if total == 1 { "step" } else { "steps" }
             );
         };
         let all = (passed + left).as_secs_f64().max(1.0);
@@ -538,7 +539,7 @@ impl Board {
         self.percent = self.percent.max(p);
         let full = (self.percent as usize) / 5;
         format!(
-            " [{}{}] {:>2}%   {} 지남, {} 남음",
+            " [{}{}] {:>2}%   {} elapsed, {} left",
             "#".repeat(full),
             "-".repeat(20 - full),
             self.percent,
@@ -824,16 +825,21 @@ fn fit(s: &str, width: usize) -> String {
     out + ".."
 }
 
-/// `51초`, `1분 31초`, `1시간 2분`
+/// `51s`, `1m 31s`, `1h 2m`
 pub fn human(d: Duration) -> String {
     let s = d.as_secs();
     match (s / 3600, s / 60 % 60, s % 60) {
-        (0, 0, s) => format!("{s}초"),
-        (0, m, 0) => format!("{m}분"),
-        (0, m, s) => format!("{m}분 {s}초"),
-        (h, 0, _) => format!("{h}시간"),
-        (h, m, _) => format!("{h}시간 {m}분"),
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h {m}m"),
     }
+}
+
+/// `1 step`, `2 steps`
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// `0:52`, `1:02:03`
@@ -859,9 +865,9 @@ fn round(d: Duration) -> Duration {
 fn about(d: Duration) -> String {
     let m = d.as_secs().div_ceil(60);
     match m {
-        0 | 1 => "1분 미만".into(),
-        m if m >= 60 => format!("약 {}시간 {}분", m / 60, m % 60),
-        m => format!("약 {m}분"),
+        0 | 1 => "less than 1m".into(),
+        m if m >= 60 => format!("about {}", human(Duration::from_secs(m * 60))),
+        m => format!("about {m}m"),
     }
 }
 
@@ -972,12 +978,12 @@ mod tests {
         let (mut b, out, t) = board(Some((24, 100)));
         b.plan(
             &d,
-            "노드 2대",
+            "2 nodes",
             vec![
-                step("cp-k8s", "VM 만들기, 부팅", Some(50)),
-                step("cp-k8s", "쿠버네티스 설치", Some(90)),
-                step("w1-k8s", "VM 만들기, 부팅", Some(50)),
-                step("w1-k8s", "쿠버네티스 설치", Some(70)),
+                step("cp-k8s", "Create and boot VM", Some(50)),
+                step("cp-k8s", "Install Kubernetes", Some(90)),
+                step("w1-k8s", "Create and boot VM", Some(50)),
+                step("w1-k8s", "Install Kubernetes", Some(70)),
             ],
         );
         b.start(0);
@@ -993,13 +999,13 @@ mod tests {
         assert_eq!(
             l,
             [
-                " | cp-k8s  쿠버네티스 설치  0:12 / 보통 1분 30초",
+                " | cp-k8s  Install Kubernetes  0:12 / usually 1m 30s",
                 "     bred",
                 "     c",
                 "     d",
-                " · w1-k8s  대기(2단계)      보통 2분",
+                " · w1-k8s  Waiting (2 steps)   usually 2m",
                 "",
-                " [####----------------] 24%   1:00 지남, 약 4분 남음",
+                " [####----------------] 24%   1:00 elapsed, about 4m left",
             ]
         );
         // 끝난 단계는 1줄로 남고 스크립트 출력은 접힌다
@@ -1007,7 +1013,7 @@ mod tests {
         b.done(1);
         let shown = out.take();
         assert!(
-            shown.contains(" ✓ cp-k8s  쿠버네티스 설치  1분 22초\n"),
+            shown.contains(" ✓ cp-k8s  Install Kubernetes  1m 22s\n"),
             "{shown:?}"
         );
         assert!(!shown.contains("bred"), "{shown:?}");
@@ -1015,7 +1021,7 @@ mod tests {
         let log = std::fs::read_to_string(d.join(b.log_path.clone().unwrap())).unwrap();
         assert!(log.contains("    cp-k8s: b\x1b[31mred\x1b[0m\n"), "{log}");
         assert!(
-            log.contains("==> cp-k8s: 쿠버네티스 설치 완료(1분 22초)\n"),
+            log.contains("==> cp-k8s: Install Kubernetes done (1m 22s)\n"),
             "{log}"
         );
         std::fs::remove_dir_all(&d).unwrap();
@@ -1027,15 +1033,15 @@ mod tests {
         let (mut b, _, t) = board(Some((24, 80)));
         b.plan(
             &d,
-            "노드 1대",
-            vec![step("cp", "부팅", Some(50)), step("cp", "a.sh", None)],
+            "1 node",
+            vec![step("cp", "Boot VM", Some(50)), step("cp", "a.sh", None)],
         );
         b.start(0);
         t.store(75, Ordering::Relaxed);
         let l = b.live_lines();
-        assert_eq!(l.last().unwrap(), " 1:15 지남, 0/2단계");
+        assert_eq!(l.last().unwrap(), " 1:15 elapsed, 0/2 steps");
         // 30초 넘게 출력이 없으면 마지막 출력이 언제였는지 보여 준다
-        assert!(l[0].contains("(마지막 출력 1:15 전)"), "{}", l[0]);
+        assert!(l[0].contains("(last output 1:15 ago)"), "{}", l[0]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1047,12 +1053,12 @@ mod tests {
             .map(|i| {
                 step(
                     &format!("w{i}"),
-                    "쿠버네티스와 containerd 설치와 설정",
+                    "Install and configure Kubernetes and containerd",
                     Some(60),
                 )
             })
             .collect();
-        b.plan(&d, "노드 9대", steps);
+        b.plan(&d, "9 nodes", steps);
         b.start(0);
         for i in 0..5 {
             b.output(&format!("{i} {}", "x".repeat(100)));
@@ -1060,7 +1066,7 @@ mod tests {
         let l = b.live_lines();
         assert!(l.len() < 10, "{l:?}");
         assert!(l.iter().all(|l| display_width(&plain(l)) < 40), "{l:?}");
-        assert!(l.iter().any(|l| l.contains("그 밖에")), "{l:?}");
+        assert!(l.iter().any(|l| l.contains(" more lines")), "{l:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1068,7 +1074,7 @@ mod tests {
     fn failure_shows_the_tail_and_log_path() {
         let d = lab("fail");
         let (mut b, out, t) = board(Some((24, 100)));
-        b.plan(&d, "노드 1대", vec![step("cp", "a.sh", None)]);
+        b.plan(&d, "1 node", vec![step("cp", "a.sh", None)]);
         b.start(0);
         for i in 0..50 {
             b.output(&format!("line {i}"));
@@ -1077,10 +1083,13 @@ mod tests {
         out.take();
         b.fail();
         let s = out.take();
-        assert!(s.contains(" ✗ cp  a.sh  실패 5초\n     line 10\n"), "{s:?}");
+        assert!(
+            s.contains(" ✗ cp  a.sh  failed after 5s\n     line 10\n"),
+            "{s:?}"
+        );
         assert!(!s.contains("line 9\n"), "{s:?}");
         assert!(s.contains("line 49\n"), "{s:?}");
-        assert!(s.contains("전체 출력: "), "{s:?}");
+        assert!(s.contains("Full output: "), "{s:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1088,7 +1097,7 @@ mod tests {
     fn plain_output_keeps_every_line_and_tells_it_is_running() {
         let d = lab("plain");
         let (mut b, out, t) = board(None);
-        b.plan(&d, "노드 1대", vec![step("cp", "a.sh", None)]);
+        b.plan(&d, "1 node", vec![step("cp", "a.sh", None)]);
         b.start(0);
         b.output("hello");
         t.store(29, Ordering::Relaxed);
@@ -1099,18 +1108,18 @@ mod tests {
         b.tick();
         b.output("k8slab: Kubernetes v1.37.4");
         b.done(0);
-        b.finish("노드 1대", &["접속: k8slab ssh cp".into()]);
+        b.finish("1 node", &["Connect: k8slab ssh cp".into()]);
         let s = out.take();
         let want = [
             "==> cp: a.sh",
             "    cp: hello",
-            "    cp: 31초째 실행 중입니다(출력 없음)",
+            "    cp: Still running after 31s (no output)",
             "    cp: k8slab: Kubernetes v1.37.4",
-            "==> cp: a.sh 완료(40초)",
-            "끝났습니다(40초). 노드 1대",
+            "==> cp: a.sh done (40s)",
+            "Done in 40s (1 node)",
             "Kubernetes v1.37.4",
-            "접속: k8slab ssh cp",
-            "전체 출력: ",
+            "Connect: k8slab ssh cp",
+            "Full output: ",
         ];
         assert!(s.starts_with(&want.join("\n")), "{s}");
         assert!(!s.contains('\x1b'), "{s:?}");
@@ -1159,13 +1168,13 @@ mod tests {
 
     #[test]
     fn texts() {
-        assert_eq!(human(Duration::from_secs(51)), "51초");
-        assert_eq!(human(Duration::from_secs(91)), "1분 31초");
-        assert_eq!(human(Duration::from_secs(3720)), "1시간 2분");
+        assert_eq!(human(Duration::from_secs(51)), "51s");
+        assert_eq!(human(Duration::from_secs(91)), "1m 31s");
+        assert_eq!(human(Duration::from_secs(3720)), "1h 2m");
         assert_eq!(clock(Duration::from_secs(52)), "0:52");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
-        assert_eq!(about(Duration::from_secs(20)), "1분 미만");
-        assert_eq!(about(Duration::from_secs(740)), "약 13분");
+        assert_eq!(about(Duration::from_secs(20)), "less than 1m");
+        assert_eq!(about(Duration::from_secs(740)), "about 13m");
         assert_eq!(fit("쿠버네티스 설치", 11), "쿠버네티..");
         assert_eq!(key("w3-k8s-1.35.0", "boot"), "w-k8s-../boot");
     }

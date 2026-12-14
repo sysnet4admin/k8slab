@@ -39,30 +39,30 @@ fn merge(mut arm: Lab, mut x86: Lab) -> Result<(Lab, Vec<String>), String> {
         {
             (None, Some(v)) => {
                 notes.push(format!(
-                    "arm64 결과에 {what}이 없어 x86_64 결과의 값을 사용합니다: {v}"
+                    "the arm64 result has no {what}; using the x86_64 value: {v}"
                 ));
                 *a = x.clone();
             }
             (Some(v), None) => {
                 notes.push(format!(
-                    "x86_64 결과에 {what}이 없어 arm64 결과의 값을 사용합니다: {v}"
+                    "the x86_64 result has no {what}; using the arm64 value: {v}"
                 ));
                 *x = a.clone();
             }
             _ => {}
         };
-    fill("VirtualBox 그룹", &mut arm.group, &mut x86.group);
+    fill("VirtualBox group", &mut arm.group, &mut x86.group);
     if arm.nodes.len() == x86.nodes.len() {
         for (a, x) in arm.nodes.iter_mut().zip(x86.nodes.iter_mut()) {
             if a.name == x.name {
-                let what = format!("{}의 VM 이름", a.name);
+                let what = format!("VM name for {}", a.name);
                 fill(&what, &mut a.vm_name, &mut x.vm_name);
             }
         }
     }
     if let Some(d) = first_diff("arm64", &arm, "x86_64", &x86) {
         return Err(format!(
-            "arm64와 x86_64의 해석 결과가 달라 1개로 정할 수 없습니다. {d}"
+            "the arm64 and x86_64 results differ and cannot be merged. {d}"
         ));
     }
     arm.validate()?;
@@ -74,9 +74,9 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
     let machines = plan
         .get("machines")
         .and_then(Value::as_array)
-        .ok_or("해석 결과에 machines가 없습니다")?;
+        .ok_or("the parse result has no machines")?;
     if machines.is_empty() {
-        return Err("정의된 VM이 없습니다".into());
+        return Err("no VMs are defined".into());
     }
     let mut parts = Vec::new();
     for m in machines {
@@ -87,7 +87,7 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
     for p in &parts[1..] {
         if p.image != first.image {
             return Err(format!(
-                "VM마다 box 설정이 다릅니다: {}와 {}",
+                "box settings differ between VMs: {} and {}",
                 first.node.name, p.node.name
             ));
         }
@@ -97,13 +97,13 @@ pub(crate) fn from_plan(plan: &Value) -> Result<Lab, String> {
                 .filter(|x| !x.virtualbox)
                 .map(|x| x.node.name.as_str())
                 .collect();
-            let why = if no_vb.is_empty() {
-                String::new()
-            } else {
-                format!(" (VirtualBox 설정이 없는 VM: {})", no_vb.join(", "))
+            let why = match no_vb.len() {
+                0 => String::new(),
+                1 => format!(" (VM without VirtualBox settings: {})", no_vb[0]),
+                _ => format!(" (VMs without VirtualBox settings: {})", no_vb.join(", ")),
             };
             return Err(format!(
-                "VM마다 VirtualBox 그룹이 다릅니다: {}와 {}{why}",
+                "VirtualBox groups differ between VMs: {} and {}{why}",
                 first.node.name, p.node.name
             ));
         }
@@ -145,10 +145,10 @@ fn machine(m: &Value) -> Result<Parts, String> {
             "providers",
             "provisions",
         ],
-        "VM 설정",
+        "VM settings",
     )?;
-    let name = string(m.get("name"), "name")?.ok_or("name이 없습니다")?;
-    let box_name = string(m.get("box"), "box")?.ok_or("box가 없습니다")?;
+    let name = string(m.get("name"), "name")?.ok_or("name is missing")?;
+    let box_name = string(m.get("box"), "box")?.ok_or("box is missing")?;
     let box_url = string(m.get("box_url"), "box_url")?;
     let box_version = string(m.get("box_version"), "box_version")?;
     let hostname = string(m.get("hostname"), "hostname")?;
@@ -159,7 +159,8 @@ fn machine(m: &Value) -> Result<Parts, String> {
         only_keys(f, &["src", "dst", "disabled"], "synced_folder")?;
         if f.get("disabled") != Some(&Value::Bool(true)) {
             return Err(
-                "공유 폴더(synced_folder)는 지원하지 않습니다. disabled: true만 다룹니다".into(),
+                "synced folders (synced_folder) are not supported; only disabled: true is accepted"
+                    .into(),
             );
         }
     }
@@ -167,7 +168,7 @@ fn machine(m: &Value) -> Result<Parts, String> {
     let provision = list(m.get("provisions"), "provisions")?
         .iter()
         .enumerate()
-        .map(|(i, p)| provision(p).map_err(|e| format!("provision {}번째: {e}", i + 1)))
+        .map(|(i, p)| provision(p).map_err(|e| format!("provision #{}: {e}", i + 1)))
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(Parts {
@@ -197,12 +198,12 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
         match n.get("type").and_then(Value::as_str) {
             Some("private_network") => {
                 only_keys(n, &["type", "ip"], "private_network")?;
-                let s = string(n.get("ip"), "ip")?.ok_or("private_network에 ip가 없습니다")?;
+                let s = string(n.get("ip"), "ip")?.ok_or("private_network has no ip")?;
                 let v = s
                     .parse::<Ipv4Addr>()
-                    .map_err(|_| format!("ip가 IPv4 주소가 아닙니다: {s:?}"))?;
+                    .map_err(|_| format!("ip is not an IPv4 address: {s:?}"))?;
                 if ip.replace(v).is_some() {
-                    return Err("private_network는 1개만 지원합니다".into());
+                    return Err("only one private_network is supported".into());
                 }
             }
             Some("forwarded_port") => {
@@ -212,11 +213,13 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
                     "forwarded_port",
                 )?;
                 if n.get("guest").and_then(Value::as_i64) != Some(22) {
-                    return Err("게스트 22번(SSH) 외의 포트 포워딩은 지원하지 않습니다".into());
+                    return Err("port forwarding is supported only for guest port 22 (SSH)".into());
                 }
                 if let Some(id) = n.get("id") {
                     if id.as_str() != Some("ssh") {
-                        return Err(format!("SSH 포워딩의 id는 \"ssh\"여야 합니다: {id}"));
+                        return Err(format!(
+                            "the id of the SSH port forwarding must be \"ssh\": {id}"
+                        ));
                     }
                 }
                 let host = n
@@ -224,12 +227,12 @@ fn networks(nets: &[Value]) -> Result<(Option<Ipv4Addr>, Option<u16>), String> {
                     .and_then(Value::as_i64)
                     .and_then(|h| u16::try_from(h).ok())
                     .filter(|h| *h > 0)
-                    .ok_or("forwarded_port의 host가 포트 번호가 아닙니다")?;
+                    .ok_or("the host of forwarded_port is not a port number")?;
                 if port.replace(host).is_some() {
-                    return Err("SSH 포트 포워딩이 2개 이상입니다".into());
+                    return Err("more than one SSH port forwarding is defined".into());
                 }
             }
-            other => return Err(format!("지원하지 않는 network: {other:?}")),
+            other => return Err(format!("unsupported network: {other:?}")),
         }
     }
     Ok((ip, port))
@@ -258,10 +261,10 @@ fn providers(p: Option<&Value>) -> Result<ProviderValues, String> {
             only_keys(
                 vm,
                 &["cpus", "memory", "gui", "customize"],
-                "vmware_desktop 설정",
+                "vmware_desktop settings",
             )?;
             if !list(vm.get("customize"), "customize")?.is_empty() {
-                return Err("vmware_desktop의 customize는 옮길 수 없습니다".into());
+                return Err("customize in vmware_desktop cannot be converted".into());
             }
             Some((
                 count(vm.get("cpus"), "cpus")?,
@@ -275,7 +278,7 @@ fn providers(p: Option<&Value>) -> Result<ProviderValues, String> {
         only_keys(
             vb,
             &["name", "cpus", "memory", "customize"],
-            "virtualbox 설정",
+            "virtualbox settings",
         )?;
         let mut group = None;
         for c in list(vb.get("customize"), "customize")? {
@@ -288,10 +291,10 @@ fn providers(p: Option<&Value>) -> Result<ProviderValues, String> {
             match c.as_slice() {
                 [Some("modifyvm"), Some(":id"), Some("--groups"), Some(g)] => {
                     if group.replace(g.to_string()).is_some() {
-                        return Err("--groups가 2번 이상 나옵니다".into());
+                        return Err("--groups appears more than once".into());
                     }
                 }
-                _ => return Err(format!("지원하지 않는 customize: {c:?}")),
+                _ => return Err(format!("unsupported customize: {c:?}")),
             }
         }
         return Ok((
@@ -324,13 +327,13 @@ fn provision(p: &Value) -> Result<Provision, String> {
                         .map(|a| {
                             a.as_str()
                                 .map(String::from)
-                                .ok_or("args가 문자열이 아닙니다")
+                                .ok_or("args has a value that is not a string")
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let mut env = BTreeMap::new();
                     if let Some(e) = p.get("env") {
                         for (k, v) in obj(e, "env")? {
-                            let v = v.as_str().ok_or("env 값이 문자열이 아닙니다")?;
+                            let v = v.as_str().ok_or("env has a value that is not a string")?;
                             env.insert(k.clone(), v.to_string());
                         }
                     }
@@ -338,31 +341,28 @@ fn provision(p: &Value) -> Result<Provision, String> {
                 }
                 (None, Some(command)) => {
                     if p.contains_key("args") || p.contains_key("env") {
-                        return Err(
-                            "inline에 args나 env를 지정하는 경우는 지원하지 않습니다".into()
-                        );
+                        return Err("args or env with inline is not supported".into());
                     }
                     Ok(Provision::Inline { command })
                 }
-                _ => Err("shell provision에는 path와 inline 중 1개만 있어야 합니다".into()),
+                _ => Err("shell provision needs exactly one of path and inline".into()),
             }
         }
         Some("file") => {
             only_keys(p, &["type", "source", "destination"], "file provision")?;
             Ok(Provision::Copy {
-                source: string(p.get("source"), "source")?
-                    .ok_or("file provision에 source가 없습니다")?,
+                source: string(p.get("source"), "source")?.ok_or("file provision has no source")?,
                 to: string(p.get("destination"), "destination")?
-                    .ok_or("file provision에 destination이 없습니다")?,
+                    .ok_or("file provision has no destination")?,
             })
         }
-        other => Err(format!("지원하지 않는 provision: {other:?}")),
+        other => Err(format!("unsupported provision: {other:?}")),
     }
 }
 
 fn obj<'a>(v: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
     v.as_object()
-        .ok_or_else(|| format!("{what}의 모양이 다릅니다"))
+        .ok_or_else(|| format!("{what} has an unexpected shape"))
 }
 
 fn list<'a>(v: Option<&'a Value>, what: &str) -> Result<&'a [Value], String> {
@@ -371,7 +371,7 @@ fn list<'a>(v: Option<&'a Value>, what: &str) -> Result<&'a [Value], String> {
         Some(v) => v
             .as_array()
             .map(Vec::as_slice)
-            .ok_or_else(|| format!("{what}가 목록이 아닙니다")),
+            .ok_or_else(|| format!("{what} is not a list")),
     }
 }
 
@@ -379,7 +379,7 @@ fn string(v: Option<&Value>, what: &str) -> Result<Option<String>, String> {
     match v {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(other) => Err(format!("{what}가 문자열이 아닙니다: {other}")),
+        Some(other) => Err(format!("{what} is not a string: {other}")),
     }
 }
 
@@ -390,7 +390,7 @@ fn count(v: Option<&Value>, what: &str) -> Result<Option<u32>, String> {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .map(Some)
-            .ok_or_else(|| format!("{what}가 0 이상의 정수가 아닙니다: {v}")),
+            .ok_or_else(|| format!("{what} is not a non-negative integer: {v}")),
     }
 }
 
@@ -399,12 +399,12 @@ fn only_keys(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(),
     for k in m.keys() {
         if k == "unsupported" {
             return Err(format!(
-                "{what}에 k8slab이 다루지 않는 설정이 있습니다: {}",
+                "{what} has settings that k8slab does not handle: {}",
                 m[k]
             ));
         }
         if !allowed.contains(&k.as_str()) {
-            return Err(format!("{what}의 {k}는 지원하지 않습니다"));
+            return Err(format!("{what}: {k} is not supported"));
         }
     }
     Ok(())
@@ -451,14 +451,14 @@ mod tests {
     fn rejects_what_it_cannot_carry() {
         assert!(
             err(json!({"synced_folders": [{"src": ".", "dst": "/v", "disabled": false}]}))
-                .contains("공유 폴더")
+                .contains("synced folders")
         );
         assert!(err(json!({"networks": [{"type": "public_network"}]})).contains("network"));
         assert!(
             err(json!({"networks": [{"type": "forwarded_port", "guest": 80, "host": 8080}]}))
-                .contains("22번")
+                .contains("guest port 22")
         );
-        assert!(err(json!({"unsupported": ["vm.disk"]})).contains("다루지 않는"));
+        assert!(err(json!({"unsupported": ["vm.disk"]})).contains("does not handle"));
         assert!(err(json!({"providers": {"virtualbox": {"customize": [["modifyvm", ":id", "--nested-hw-virt", "on"]]}}})).contains("customize"));
         assert!(
             err(json!({"provisions": [{"type": "shell", "path": "a.sh", "reboot": true}]}))
@@ -500,7 +500,7 @@ mod tests {
         other["providers"] = json!({"vmware_desktop": {"cpus": 1, "memory": 1024}});
         plan["machines"].as_array_mut().unwrap().push(other);
         let e = from_plan(&plan).unwrap_err();
-        assert!(e.contains("VirtualBox 설정이 없는 VM: w1"), "{e}");
+        assert!(e.contains("VM without VirtualBox settings: w1"), "{e}");
     }
 
     #[test]
@@ -508,7 +508,7 @@ mod tests {
         let e = err(json!({"providers": {
             "virtualbox": {"cpus": 1},
             "vmware_desktop": {"unsupported": ["vmx"]}}}));
-        assert!(e.contains("다루지 않는"), "{e}");
+        assert!(e.contains("does not handle"), "{e}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 쿠버네티스와 containerd를 설치하고 설정한다.
-# 인자: $1 containerd 마이너 버전(예: 2.4), $2 노드 종류(CP 또는 W)
+# Install and configure Kubernetes and containerd.
+# Arguments: $1 containerd minor version (for example 2.4), $2 node type (CP or W)
 
 # avoid 'dpkg-reconfigure: unable to re-open stdin: No file or directory'
 export DEBIAN_FRONTEND=noninteractive
@@ -15,17 +15,17 @@ elif [ "$2" = 'W' ]; then
   apt-get install nfs-common -y
 fi
 
-# 쿠버네티스는 k8s_env_build.sh가 등록한 마이너 저장소에서 가장 높은 패치를 설치한다.
-# containerd는 docker 저장소에서 인자로 받은 마이너의 가장 높은 패치를 찾아 설치한다.
+# Kubernetes: install the highest patch from the minor repository that k8s_env_build.sh added.
+# containerd: find and install the highest patch of the given minor from the docker repository.
 CTRD_VER=$(apt-cache madison containerd.io | awk '{print $3}' | grep "^$1\." | sort -V | tail -1)
 if [ -z "$CTRD_VER" ]; then
-  echo "containerd.io $1.x 패키지를 찾지 못했습니다." >&2
+  echo "Could not find a containerd.io $1.x package." >&2
   exit 1
 fi
 apt-get install -y kubelet kubectl kubeadm containerd.io="$CTRD_VER"
-# 나중에 apt upgrade로 버전이 바뀌지 않게 고정한다
+# Hold the versions so that a later apt upgrade does not change them
 apt-mark hold kubelet kubectl kubeadm containerd.io
-# k8slab이 `up`의 끝 요약에 보여 준다
+# k8slab shows this line in the summary at the end of `up`
 echo "k8slab: Kubernetes $(kubeadm version -o short), containerd ${CTRD_VER%%-*}"
 
 # containerd configure to default and cgroup managed by systemd

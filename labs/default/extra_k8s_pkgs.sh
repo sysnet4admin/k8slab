@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# All-in-one 구성 요소를 설치한다: Helm, MetalLB, NGINX Gateway Fabric, Metrics Server, NFS와 csi-driver-nfs.
-# 인자: Helm, MetalLB, Gateway API, NGINX Gateway Fabric, Metrics Server, csi-driver-nfs 버전(예: 4.3.3 0.16.2 1.7.0 2.9.2 0.9.1 4.13.6)
+# Install the All-in-one components: Helm, MetalLB, NGINX Gateway Fabric, Metrics Server, NFS and csi-driver-nfs.
+# Arguments: versions of Helm, MetalLB, Gateway API, NGINX Gateway Fabric, Metrics Server, csi-driver-nfs
+# (for example 4.3.3 0.16.2 1.7.0 2.9.2 0.9.1 4.13.6)
 HELM_V=$1
 METALLB_V=$2
 GWAPI_V=$3
@@ -18,9 +19,10 @@ echo 'complete -F __start_helm h' >> ~/.bashrc
 # metallb
 kubectl apply -f https://raw.githubusercontent.com/metallb/metallb/v$METALLB_V/config/manifests/metallb-native.yaml
 
-# MetalLB의 IP 범위와 L2 모드는 MetalLB 웹훅(controller)이 준비된 뒤에야 적용된다. controller는 워커가 추가된 뒤에 뜨므로 이
-# 스크립트가 끝난 뒤에도 도는 systemd 작업이 적용될 때까지 10초마다 다시 시도한다(최대 30분). learning.kit은 540초, 600초 뒤에
-# 1번씩 적용했는데 느린 PC에서는 그때까지 준비되지 않을 수 있었다.
+# The MetalLB IP range and L2 mode can be applied only after the MetalLB webhook (controller) is ready. The controller
+# starts after the workers join, so a systemd job that keeps running after this script retries every 10 seconds until
+# it succeeds (up to 30 minutes). learning.kit applied them once each after 540 and 600 seconds, which was not always
+# late enough on slow PCs.
 cat <<'EOF' > /etc/kubernetes/k8slab-metallb.yaml
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
@@ -37,11 +39,11 @@ metadata:
   name: layer2-mode
   namespace: metallb-system
 EOF
-systemd-run --unit=k8slab-metallb-config --description="k8slab: MetalLB IP 범위와 L2 모드 적용" \
+systemd-run --unit=k8slab-metallb-config --description="k8slab: apply MetalLB IP range and L2 mode" \
   --setenv=KUBECONFIG=/etc/kubernetes/admin.conf \
   /bin/bash -c 'for i in $(seq 1 180); do kubectl apply -f /etc/kubernetes/k8slab-metallb.yaml && exit 0; sleep 10; done; exit 1'
 
-# nginx gateway fabric (loadbalancer): Gateway API CRD, NGF CRD, NGF, 기본 Gateway
+# nginx gateway fabric (loadbalancer): Gateway API CRD, NGF CRD, NGF, default Gateway
 kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v$GWAPI_V/standard-install.yaml
 kubectl apply --server-side -f https://raw.githubusercontent.com/nginx/nginx-gateway-fabric/v$NGF_V/deploy/crds.yaml
 kubectl apply -f https://raw.githubusercontent.com/nginx/nginx-gateway-fabric/v$NGF_V/deploy/default/deploy.yaml
@@ -60,7 +62,7 @@ spec:
 EOF
 
 # metrics server - insecure mode
-# 실습 환경이라 kubelet 인증서를 확인하지 않고(--kubelet-insecure-tls) kubelet에는 내부 IP로 접속한다
+# This is a lab, so skip kubelet certificate checks (--kubelet-insecure-tls) and reach kubelets by internal IP
 curl -fsSL https://github.com/kubernetes-sigs/metrics-server/releases/download/v$METRICS_V/components.yaml \
   | sed -E 's|^( *)- --kubelet-preferred-address-types=.*|\1- --kubelet-preferred-address-types=InternalIP\n\1- --kubelet-insecure-tls|' \
   | kubectl apply -f -

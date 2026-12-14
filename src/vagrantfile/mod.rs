@@ -19,8 +19,8 @@ pub(crate) fn normalize(src: &str) -> String {
 
 /// Vagrantfile 내용을 구문 트리로 읽는다. 줄 번호는 1부터 센다
 pub(crate) fn ast(src: &str) -> Result<Vec<Stmt>, String> {
-    let tokens = lexer::lex(&normalize(src)).map_err(|e| format!("토큰 나누기 실패: {e}"))?;
-    parser::parse(tokens).map_err(|e| format!("구문 해석 실패: {e}"))
+    let tokens = lexer::lex(&normalize(src)).map_err(|e| format!("failed to tokenize: {e}"))?;
+    parser::parse(tokens).map_err(|e| format!("failed to parse: {e}"))
 }
 
 /// Vagrantfile 내용을 읽어 실행 계획(JSON)을 만든다. `arch`는 `uname -m` 결과(arm64 또는 x86_64)다.
@@ -28,7 +28,7 @@ pub fn plan(src: &str, arch: &str) -> Result<Value, String> {
     let prog = ast(src)?;
     eval::Evaluator::new(arch)
         .run(&prog)
-        .map_err(|e| format!("실행 실패: {e}"))
+        .map_err(|e| format!("failed to evaluate: {e}"))
 }
 
 /// 이 컴퓨터에서 `uname -m`이 돌려줄 값. Windows는 uname이 없지만 같은 기준으로 맞춘다.

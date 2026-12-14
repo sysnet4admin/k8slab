@@ -6,7 +6,7 @@ use k8slab::{
     boxes, default_lab, guest, lab, manage, progress, ssh, sshcmd, up, vagrantfile, vbox,
 };
 
-/// 강의와 책의 실습 폴더를 읽어 VirtualBox에 쿠버네티스 실습 환경을 만듭니다(베이그런트 없이).
+/// Build Kubernetes labs on VirtualBox from the lab folders of lectures and books, without Vagrant
 #[derive(Parser)]
 #[command(name = "k8slab", version, disable_version_flag = true)]
 struct Cli {
@@ -20,73 +20,73 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// 이 폴더의 k8slabfile(없으면 Vagrantfile)대로 VM을 만들어 부팅하고 처음 1번 프로비저닝합니다
+    /// Create and boot VMs from this folder's k8slabfile (or Vagrantfile); provision on the first boot
     ///
-    /// 설정 파일이 없는 폴더에서는 기본 실습(검증된 최신 쿠버네티스 4노드)을 만들지 묻습니다.
-    /// `k8slab up default`도 같습니다.
+    /// In a folder without a config file, asks whether to create the default lab (4 nodes with the latest verified
+    /// Kubernetes). `k8slab up default` does the same.
     Up {
-        /// 올릴 노드 이름. 생략하면 모두
+        /// Nodes to bring up (default: all)
         names: Vec<String>,
-        /// 프로비저닝하지 않습니다
+        /// Skip provisioning
         #[arg(long)]
         no_provision: bool,
-        /// 기본 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다(VM이 없을 때). 워커 수는 그대로 둡니다
+        /// Default lab: switch to the latest verified configuration, then create the VMs (keeps the worker count)
         #[arg(long)]
         update: bool,
     },
-    /// 기본 실습의 k8slabfile과 스크립트를 이 폴더에 만듭니다. VM은 만들지 않습니다
+    /// Write the default lab's k8slabfile and scripts to this folder without creating VMs
     Init,
-    /// VM을 종료합니다. 정상 종료를 60초 기다린 뒤에도 켜져 있으면 전원을 끊습니다
+    /// Shut down the VMs, powering off any VM still running after 60 seconds of graceful shutdown
     Halt {
-        /// 종료할 노드 이름. 생략하면 모두
+        /// Nodes to shut down (default: all)
         names: Vec<String>,
-        /// 정상 종료를 기다리지 않고 바로 전원을 끊습니다
+        /// Power off right away without a graceful shutdown
         #[arg(short, long)]
         force: bool,
     },
-    /// VM과 디스크를 지웁니다
+    /// Delete the VMs and their disks
     Destroy {
-        /// 지울 노드 이름. 생략하면 모두
+        /// Nodes to delete (default: all)
         names: Vec<String>,
-        /// 묻지 않고 지웁니다
+        /// Delete without asking
         #[arg(short, long)]
         force: bool,
     },
-    /// VM 상태를 보여 줍니다
+    /// Show the state of the VMs
     Status {
-        /// 노드 이름. 생략하면 모두
+        /// Nodes to show (default: all)
         names: Vec<String>,
     },
-    /// VM에 SSH로 접속합니다. 시스템의 ssh 클라이언트를 사용합니다
+    /// Connect to a VM over SSH with the system ssh client
     Ssh {
-        /// 노드 이름. 노드가 1대면 생략할 수 있습니다
+        /// Node name (optional when the lab has only 1 node)
         name: Option<String>,
-        /// 이 명령만 실행하고 그 종료 코드로 끝납니다
+        /// Run only this command and exit with its exit code
         #[arg(short, long)]
         command: Option<String>,
     },
-    /// VM 스냅숏
+    /// Manage VM snapshots
     #[command(subcommand)]
     Snapshot(Snap),
-    /// Vagrantfile을 k8slabfile로 바꿉니다
+    /// Convert a Vagrantfile to a k8slabfile
     Convert {
-        /// 실습 폴더. 이 폴더의 Vagrantfile을 읽고 같은 폴더의 k8slabfile을 작성하거나 비교합니다
+        /// Lab folder. Reads its Vagrantfile and writes or checks the k8slabfile in the same folder
         #[arg(default_value = ".")]
         dir: PathBuf,
-        /// 이미 있는 k8slabfile을 덮어씁니다
+        /// Overwrite an existing k8slabfile
         #[arg(long, conflicts_with = "check")]
         force: bool,
-        /// 파일을 작성하지 않고 k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인합니다.
-        /// 같으면 0, 다르면 1, 읽거나 바꾸지 못하면 2로 끝납니다
+        /// Check, without writing any file, that the k8slabfile and the Vagrantfile build the same lab.
+        /// Exits with 0 if they match, 1 if they differ, and 2 if either cannot be read or converted
         #[arg(long)]
         check: bool,
     },
-    /// Vagrantfile 해석 결과를 JSON으로 보여 줍니다(해석기 확인용, k8slabfile은 읽지 않습니다)
+    /// Print the parsed Vagrantfile as JSON (for checking the parser; does not read the k8slabfile)
     Plan {
-        /// Vagrantfile 경로
+        /// Path to the Vagrantfile
         #[arg(short, long, default_value = "Vagrantfile")]
         file: PathBuf,
-        /// `uname -m` 값(arm64, x86_64). 생략하면 이 컴퓨터의 값
+        /// Value of `uname -m` (arm64, x86_64). Defaults to this computer's value
         #[arg(long)]
         arch: Option<String>,
     },
@@ -94,30 +94,30 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum Snap {
-    /// 스냅숏을 만듭니다. VM 이름을 생략하면 모든 VM에 같은 이름으로 만듭니다
+    /// Save a snapshot. Without a VM name, saves one with the same name on every VM
     Save {
-        /// [VM] <스냅숏 이름>
+        /// [VM] <snapshot name>
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
-        /// 같은 이름의 스냅숏이 있으면 지우고 다시 만듭니다
+        /// Replace a snapshot with the same name
         #[arg(short, long)]
         force: bool,
     },
-    /// 스냅숏으로 되돌리고 다시 시작합니다
+    /// Restore a snapshot and start the VMs again
     Restore {
-        /// [VM] <스냅숏 이름>
+        /// [VM] <snapshot name>
         #[arg(num_args = 1..=2, required = true)]
         args: Vec<String>,
-        /// 프로비저닝하지 않습니다
+        /// Skip provisioning
         #[arg(long)]
         no_provision: bool,
-        /// 되돌린 뒤 시작하지 않습니다
+        /// Do not start the VMs after restoring
         #[arg(long)]
         no_start: bool,
     },
-    /// 스냅숏 목록
+    /// List snapshots
     List {
-        /// 노드 이름. 생략하면 모두
+        /// Nodes to list (default: all)
         names: Vec<String>,
     },
 }
@@ -127,9 +127,18 @@ fn done(r: Result<(), String>) -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", sentence(&e));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 끝에서 보여 줄 오류. 안쪽 오류는 다른 문구에 끼워 넣도록 소문자로 시작하므로 첫 글자만 대문자로 바꾼다
+fn sentence(e: &str) -> String {
+    let mut c = e.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -147,12 +156,12 @@ fn supported() -> Result<(), String> {
     if cfg!(any(target_os = "macos", windows)) {
         Ok(())
     } else {
-        Err("k8slab은 Windows와 macOS에서만 VM을 다룹니다".into())
+        Err("k8slab manages VMs only on Windows and macOS.".into())
     }
 }
 
 fn cwd() -> Result<PathBuf, String> {
-    std::env::current_dir().map_err(|e| format!("현재 폴더를 읽지 못했습니다: {e}"))
+    std::env::current_dir().map_err(|e| format!("failed to read the current folder: {e}"))
 }
 
 /// `up`. 설정 파일이 없는 폴더에서 이름 없이(또는 `default`로) 실행하면 기본 실습을 만들어 시작한다. 설정 파일이 있으면
@@ -198,7 +207,7 @@ fn up_cmd(names: Vec<String>, no_provision: bool, update: bool) -> Result<(), St
         )
     });
     if let Some(rel) = below(&dir, &cwd) {
-        println!("\n다음 명령(status, ssh, halt, destroy)은 이 폴더에서 실행하세요.\n  cd {rel}");
+        println!("\nRun later commands (status, ssh, halt, destroy) in this folder:\n  cd {rel}");
     }
     r
 }
@@ -213,7 +222,7 @@ fn latest(
 ) -> Result<Option<lab::Lab>, String> {
     if lab.group.as_deref() != Some(default_lab::GROUP) {
         return match update {
-            true => Err("--update는 기본 실습 폴더에서만 사용할 수 있습니다".into()),
+            true => Err("`--update` works only in a default lab folder.".into()),
             false => Ok(None),
         };
     }
@@ -222,7 +231,9 @@ fn latest(
         if up::existing_vm(env, &state, node)?.is_some() {
             return match update {
                 true => Err(
-                    "VM이 있어 구성을 바꾸지 않았습니다. k8slab destroy -f를 실행한 뒤 다시 실행하세요".into(),
+                    "Did not change the configuration because VMs exist. Run `k8slab destroy -f`, \
+                             then run `k8slab up --update` again."
+                        .into(),
                 ),
                 false => Ok(None),
             };
@@ -238,23 +249,33 @@ fn latest(
 fn init() -> Result<(), String> {
     let cwd = cwd()?;
     if up::has_lab(&cwd) {
-        return Err("이 폴더에 이미 k8slabfile이나 Vagrantfile이 있습니다".into());
+        return Err("This folder already has a k8slabfile or Vagrantfile.".into());
     }
     let place = default_lab::place_here(&cwd)?;
     let (dir, t) = default_lab::for_init(place, default_lab::URL, &ask_create, &cwd)?;
     if let Some(e) = &t.fallback {
-        println!("최신 구성을 받지 못해 k8slab에 들어 있는 구성을 사용합니다.\n  ({e})\n");
+        println!(
+            "Could not download the latest configuration, so using the built-in one.\n  ({e})\n"
+        );
     }
-    println!("기본 실습 파일을 만들었습니다: {}", dir.display());
+    println!("Created the default lab files in {}:", dir.display());
     for (name, _) in &t.files {
         println!("  {name}");
     }
-    println!("\n시작하려면 아래를 실행하세요.");
+    println!("\nTo start the lab, run:");
     if let Some(rel) = below(&dir, &cwd) {
         println!("  cd {rel}");
     }
     println!("  k8slab up");
     Ok(())
+}
+
+/// "1 node", "2 nodes"
+fn count(n: usize, word: &str) -> String {
+    match n {
+        1 => format!("1 {word}"),
+        _ => format!("{n} {word}s"),
+    }
 }
 
 /// `cwd`와 다른 폴더이면 `cd`에 넘길 경로
@@ -267,7 +288,9 @@ fn ask_create(notice: &str, question: &str) -> Result<bool, String> {
     use std::io::IsTerminal;
     println!("{notice}\n");
     if !std::io::stdin().is_terminal() {
-        return Err("입력이 터미널이 아니라 만들지 않았습니다. 빈 폴더에서 k8slab init을 실행한 뒤 k8slab up을 실행하세요".into());
+        return Err("Did not create the lab because input is not a terminal. Run `k8slab init` in an empty folder, \
+                    then run `k8slab up`."
+            .into());
     }
     yes(question)
 }
@@ -290,7 +313,7 @@ fn yes(question: &str) -> Result<bool, String> {
     let mut a = String::new();
     std::io::stdin()
         .read_line(&mut a)
-        .map_err(|e| format!("입력을 읽지 못했습니다: {e}"))?;
+        .map_err(|e| format!("failed to read input: {e}"))?;
     Ok(matches!(a.trim(), "y" | "Y" | "yes" | "YES"))
 }
 
@@ -336,14 +359,14 @@ fn main() -> ExitCode {
                 Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(255)),
                 // k8slab 자신의 오류(VM이 없음, 실행 중이 아님 등)는 베이그런트처럼 1이다. 255는 ssh의 오류다
                 Err(e) => {
-                    eprintln!("{e}");
+                    eprintln!("{}", sentence(&e));
                     ExitCode::FAILURE
                 }
             }
         }
         Cmd::Convert { dir, force, check } => {
             if dir.is_file() {
-                eprintln!("폴더를 지정하세요(파일을 지정했습니다): {}", dir.display());
+                eprintln!("Specify a folder, not a file: {}", dir.display());
                 return if check {
                     ExitCode::from(2)
                 } else {
@@ -356,7 +379,7 @@ fn main() -> ExitCode {
                 match convert(&dir, force) {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
-                        eprintln!("{e}");
+                        eprintln!("{}", sentence(&e));
                         ExitCode::FAILURE
                     }
                 }
@@ -375,7 +398,7 @@ fn lab_from_vagrantfile(dir: &Path) -> Result<(lab::Lab, Vec<String>), String> {
 
 fn print_notes(notes: &[String]) {
     for n in notes {
-        eprintln!("알림: {n}");
+        eprintln!("Note: {n}");
     }
 }
 
@@ -383,7 +406,7 @@ fn convert(dir: &Path, force: bool) -> Result<(), String> {
     let out = dir.join("k8slabfile");
     if out.exists() && !force {
         return Err(format!(
-            "{}이 이미 있습니다. 덮어쓰려면 --force를 붙이세요",
+            "{} already exists. Add `--force` to overwrite it.",
             out.display()
         ));
     }
@@ -392,8 +415,8 @@ fn convert(dir: &Path, force: bool) -> Result<(), String> {
         lab::convert(&read(&path)?).map_err(|e| format!("{}: {e}", path.display()))?;
     print_notes(&notes);
     let nodes = lab::parse(&text)?.nodes.len();
-    std::fs::write(&out, text).map_err(|e| format!("{} 저장 실패: {e}", out.display()))?;
-    println!("{}을 만들었습니다(노드 {nodes}개)", out.display());
+    std::fs::write(&out, text).map_err(|e| format!("failed to write {}: {e}", out.display()))?;
+    println!("Created {} ({})", out.display(), count(nodes, "node"));
     Ok(())
 }
 
@@ -406,17 +429,20 @@ fn convert_check(dir: &Path) -> ExitCode {
     };
     match load() {
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", sentence(&e));
             ExitCode::from(2)
         }
         Ok((got, want, notes)) => match lab::first_diff("k8slabfile", &got, "Vagrantfile", &want) {
             Some(d) => {
                 print_notes(&notes);
-                println!("다릅니다. {d}");
+                println!("The k8slabfile and the Vagrantfile differ: {d}");
                 ExitCode::from(1)
             }
             None => {
-                println!("같습니다(노드 {}개)", got.nodes.len());
+                println!(
+                    "The k8slabfile and the Vagrantfile match ({}).",
+                    count(got.nodes.len(), "node")
+                );
                 ExitCode::SUCCESS
             }
         },
@@ -427,7 +453,7 @@ fn plan(file: &Path, arch: Option<String>) -> ExitCode {
     let src = match read(file) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", sentence(&e));
             return ExitCode::FAILURE;
         }
     };
@@ -491,13 +517,10 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             println!("{msg}");
             println!();
             if !std::io::stdin().is_terminal() {
-                println!(
-                    "입력이 터미널이 아니라 묻지 않고 진행합니다.
-"
-                );
+                println!("Input is not a terminal, so continuing without asking.\n");
                 return true;
             }
-            print!("그대로 진행하시겠습니까? [Y/n] ");
+            print!("Continue anyway? [Y/n] ");
             let _ = std::io::stdout().flush();
             let mut a = String::new();
             let _ = std::io::stdin().read_line(&mut a);
@@ -508,7 +531,8 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             use std::io::{IsTerminal, Write};
             if !std::io::stdin().is_terminal() {
                 return Err(
-                    "묻지 않고 지우려면 --force(-f)를 붙이세요(입력이 터미널이 아닙니다)".into(),
+                    "Input is not a terminal. Add `--force` (`-f`) to delete without asking."
+                        .into(),
                 );
             }
             print!("{q}");
@@ -516,7 +540,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
             let mut a = String::new();
             std::io::stdin()
                 .read_line(&mut a)
-                .map_err(|e| format!("입력을 읽지 못했습니다: {e}"))?;
+                .map_err(|e| format!("failed to read input: {e}"))?;
             Ok(matches!(a.trim(), "y" | "Y" | "yes" | "YES"))
         }),
     })
@@ -622,23 +646,23 @@ fn ssh_run(
         None => {
             let all: Vec<_> = lab.nodes.iter().map(|n| n.name.as_str()).collect();
             return Err(format!(
-                "노드가 여러 대라 이름을 지정해야 합니다(있는 노드: {})",
+                "Specify a node name (nodes in this lab: {}).",
                 all.join(", ")
             ));
         }
     };
     let state = k8slab::state::State::load(dir)?;
     let info = up::existing_vm(env, &state, node)?
-        .ok_or_else(|| format!("{}: VM이 없습니다. 먼저 k8slab up을 실행하세요", node.name))?;
+        .ok_or_else(|| format!("{}: VM not found. Run `k8slab up` first.", node.name))?;
     if info.state != vbox::VmState::Running {
         return Err(format!(
-            "{}: VM이 실행 중이 아닙니다({}). 먼저 k8slab up을 실행하세요",
+            "{}: VM is not running ({}). Run `k8slab up` first.",
             node.name,
             info.state.as_str()
         ));
     }
-    let port =
-        up::ssh_port_of(&info).ok_or_else(|| format!("{}: SSH 포트 규칙이 없습니다", node.name))?;
+    let port = up::ssh_port_of(&info)
+        .ok_or_else(|| format!("{}: No SSH port forwarding rule.", node.name))?;
     let key = sshcmd::key_path()?;
     let public = sshcmd::ensure_key(&key)?;
     sshcmd::install_key(&mut *(env.connect)(port)?, &public)?;
@@ -646,7 +670,7 @@ fn ssh_run(
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))
+    std::fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -655,6 +679,16 @@ mod tests {
     use clap::{error::ErrorKind, CommandFactory, Parser};
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn errors_start_with_a_capital() {
+        assert_eq!(
+            super::sentence("failed to read x: y"),
+            "Failed to read x: y"
+        );
+        assert_eq!(super::sentence("VM not found."), "VM not found.");
+        assert_eq!(super::sentence(""), "");
+    }
 
     #[test]
     fn version_flag_is_lowercase() {

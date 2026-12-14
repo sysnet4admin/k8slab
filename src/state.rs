@@ -57,11 +57,12 @@ fn dir_of(lab: &Path) -> PathBuf {
 /// `.k8slab/`을 만든다. 안에 모든 파일을 무시하는 `.gitignore`도 둔다(강의 저장소는 `.vagrant/`만 무시한다)
 pub fn ensure_dir(lab: &Path) -> Result<PathBuf, String> {
     let dir = dir_of(lab);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, "*\n")
-            .map_err(|e| format!("{} 저장 실패: {e}", ignore.display()))?;
+            .map_err(|e| format!("failed to write {}: {e}", ignore.display()))?;
     }
     Ok(dir)
 }
@@ -73,10 +74,10 @@ impl State {
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
-            Err(e) => return Err(format!("{} 읽기 실패: {e}", path.display())),
+            Err(e) => return Err(format!("failed to read {}: {e}", path.display())),
         };
         let v: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("{} 형식 오류: {e}", path.display()))?;
+            .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
         let mut nodes = BTreeMap::new();
         if let Some(m) = v.get("nodes").and_then(Value::as_object) {
             for (name, n) in m {
@@ -115,7 +116,7 @@ impl State {
         }
         let text = serde_json::to_string_pretty(&json!({ "nodes": nodes })).unwrap() + "\n";
         let path = dir.join("state.json");
-        std::fs::write(&path, text).map_err(|e| format!("{} 저장 실패: {e}", path.display()))
+        std::fs::write(&path, text).map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
 }
 

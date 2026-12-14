@@ -16,11 +16,11 @@ VERSION=${K8SLAB_VERSION:-latest}
 INSTALL_DIR=${K8SLAB_INSTALL_DIR:-$HOME/.k8slab/bin}
 
 fail() {
-  echo "k8slab 설치 실패: $*" >&2
+  echo "Failed to install k8slab: $*" >&2
   exit 1
 }
 
-[ "$(uname -s)" = Darwin ] || fail "이 스크립트는 macOS용입니다. Windows에서는 PowerShell에서 install.ps1을 사용하세요."
+[ "$(uname -s)" = Darwin ] || fail "this script is for macOS. On Windows, use install.ps1 in PowerShell."
 
 # Rosetta로 실행된 터미널이어도 실제 CPU에 맞는 파일을 받는다
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
@@ -41,15 +41,15 @@ file=k8slab-$target.tar.gz
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-echo "k8slab($target, $VERSION)을 받습니다."
-curl -fsSL --retry 3 -o "$tmp/$file" "$base/$file" || fail "다음 주소에서 받지 못했습니다: $base/$file"
-curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "다음 주소에서 받지 못했습니다: $base/SHA256SUMS"
+echo "Downloading k8slab ($target, $VERSION)"
+curl -fsSL --retry 3 -o "$tmp/$file" "$base/$file" || fail "could not download $base/$file"
+curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "could not download $base/SHA256SUMS"
 
 # 이름 앞의 *(바이너리 표시)와 ./는 sha256sum이 붙일 수 있는 표기라 떼고 비교한다
 expected=$(awk -v f="$file" '{ n = $2; sub(/^\*/, "", n); sub(/^\.\//, "", n); if (n == f) print $1 }' "$tmp/SHA256SUMS")
 actual=$(shasum -a 256 "$tmp/$file" | awk '{ print $1 }')
-[ -n "$expected" ] || fail "SHA256SUMS에 $file 항목이 없습니다."
-[ "$expected" = "$actual" ] || fail "받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 보세요."
+[ -n "$expected" ] || fail "SHA256SUMS has no entry for $file."
+[ "$expected" = "$actual" ] || fail "the SHA-256 of the downloaded file does not match SHA256SUMS. Try again."
 
 tar -xzf "$tmp/$file" -C "$tmp" k8slab
 mkdir -p "$INSTALL_DIR"
@@ -57,8 +57,8 @@ mkdir -p "$INSTALL_DIR"
 cp "$tmp/k8slab" "$INSTALL_DIR/k8slab.new"
 chmod 755 "$INSTALL_DIR/k8slab.new"
 mv -f "$INSTALL_DIR/k8slab.new" "$INSTALL_DIR/k8slab"
-"$INSTALL_DIR/k8slab" --version >/dev/null || fail "설치한 파일이 실행되지 않습니다: $INSTALL_DIR/k8slab"
-echo "설치했습니다: $INSTALL_DIR/k8slab ($("$INSTALL_DIR/k8slab" --version))"
+"$INSTALL_DIR/k8slab" --version >/dev/null || fail "the installed file does not run: $INSTALL_DIR/k8slab"
+echo "Installed $INSTALL_DIR/k8slab ($("$INSTALL_DIR/k8slab" --version))"
 
 # PATH에 없으면 셸 설정 파일에 1줄 더한다. 이미 있으면 다시 더하지 않는다
 case ":$PATH:" in
@@ -71,13 +71,13 @@ case "${SHELL:-}" in
 esac
 line="export PATH=\"$INSTALL_DIR:\$PATH\"  # k8slab"
 if [ -z "$rc" ]; then
-  echo "셸 설정 파일에 아래 줄을 더해 PATH를 설정하세요."
+  echo "Add this line to your shell config file to set PATH:"
   echo "  $line"
   exit 0
 fi
 if ! grep -qsF "$line" "$rc"; then
   printf '\n%s\n' "$line" >> "$rc"
-  echo "PATH를 더했습니다: $rc"
+  echo "Added k8slab to PATH in $rc"
 fi
-echo "새 터미널을 열거나 아래 명령을 실행하면 k8slab을 사용할 수 있습니다."
+echo "To use k8slab, open a new terminal or run:"
 echo "  source $rc"

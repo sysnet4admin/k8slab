@@ -99,7 +99,7 @@ pub fn parse(src: &str) -> Result<Lab, String> {
 pub fn read(src: &str) -> Result<Template, String> {
     // Windows 메모장이 붙이는 BOM은 건너뛴다(CRLF 줄바꿈은 TOML이 그대로 읽는다)
     let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let t: Table = toml::from_str(src).map_err(|e| format!("k8slabfile 형식 오류: {e}"))?;
+    let t: Table = toml::from_str(src).map_err(|e| format!("k8slabfile syntax error: {e}"))?;
     only_keys(&t, &["vars", "lab", "node"], "k8slabfile")?;
 
     let mut vars = Vec::new();
@@ -107,7 +107,7 @@ pub fn read(src: &str) -> Result<Template, String> {
         for (k, val) in table(v, "[vars]")? {
             if !placeholder::valid_name(k) {
                 return Err(format!(
-                    "[vars]의 이름으로 사용할 수 없습니다: {k:?}. 영문, 숫자, _만 사용하고 i는 count의 순번이라 사용할 수 없습니다"
+                    "invalid name in [vars]: {k:?} (use letters, digits and _ only; i is reserved for the count index)"
                 ));
             }
             let value = match val {
@@ -115,7 +115,7 @@ pub fn read(src: &str) -> Result<Template, String> {
                 Value::String(s) => Var::Str(s.clone()),
                 other => {
                     return Err(format!(
-                        "[vars]의 {k}: 정수나 문자열이어야 합니다: {}",
+                        "[vars] {k}: must be an integer or a string (got {})",
                         other.type_str()
                     ))
                 }
@@ -128,28 +128,28 @@ pub fn read(src: &str) -> Result<Template, String> {
         }
     }
 
-    let l = table(t.get("lab").ok_or("[lab]이 없습니다")?, "[lab]")?;
+    let l = table(t.get("lab").ok_or("missing [lab]")?, "[lab]")?;
     only_keys(
         l,
         &["box", "box_url", "box_version", "group", "title"],
         "[lab]",
     )?;
     let lab = LabT {
-        box_name: string(l.get("box"), "[lab]의 box")?.ok_or("[lab]에 box가 없습니다")?,
-        box_url: string(l.get("box_url"), "[lab]의 box_url")?,
-        box_version: string(l.get("box_version"), "[lab]의 box_version")?,
-        group: string(l.get("group"), "[lab]의 group")?,
-        title: string(l.get("title"), "[lab]의 title")?,
+        box_name: string(l.get("box"), "[lab] box")?.ok_or("missing box in [lab]")?,
+        box_url: string(l.get("box_url"), "[lab] box_url")?,
+        box_version: string(l.get("box_version"), "[lab] box_version")?,
+        group: string(l.get("group"), "[lab] group")?,
+        title: string(l.get("title"), "[lab] title")?,
     };
 
     let nodes = t
         .get("node")
-        .ok_or("[[node]]가 없습니다")?
+        .ok_or("missing [[node]]")?
         .as_array()
-        .ok_or("node는 [[node]] 목록이어야 합니다")?
+        .ok_or("node must be a list of [[node]] tables")?
         .iter()
         .enumerate()
-        .map(|(k, n)| read_node(n).map_err(|e| format!("[[node]] {}번째: {e}", k + 1)))
+        .map(|(k, n)| read_node(n).map_err(|e| format!("[[node]] #{}: {e}", k + 1)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Template { vars, lab, nodes })
 }
@@ -176,15 +176,15 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
         None => Vec::new(),
         Some(p) => p
             .as_array()
-            .ok_or("provision은 목록이어야 합니다")?
+            .ok_or("provision must be an array")?
             .iter()
             .enumerate()
-            .map(|(k, p)| read_provision(p).map_err(|e| format!("provision {}번째: {e}", k + 1)))
+            .map(|(k, p)| read_provision(p).map_err(|e| format!("provision #{}: {e}", k + 1)))
             .collect::<Result<Vec<_>, _>>()?,
     };
     Ok(NodeT {
         count: num(n.get("count"), "count")?,
-        name: string(n.get("name"), "name")?.ok_or("name이 없습니다")?,
+        name: string(n.get("name"), "name")?.ok_or("missing name")?,
         vm_name: string(n.get("vm_name"), "vm_name")?,
         hostname: string(n.get("hostname"), "hostname")?,
         cpus: num(n.get("cpus"), "cpus")?,
@@ -199,13 +199,13 @@ fn read_node(v: &Value) -> Result<NodeT, String> {
 
 /// provision 항목. script, inline, copy 중 정확히 1개를 지정한다
 fn read_provision(v: &Value) -> Result<ProvT, String> {
-    let p = table(v, "provision 항목")?;
+    let p = table(v, "provision item")?;
     only_keys(
         p,
         &[
             "script", "inline", "copy", "to", "args", "env", "title", "secs",
         ],
-        "provision 항목",
+        "provision item",
     )?;
     let title = string(p.get("title"), "title")?;
     let secs = match p.get("secs") {
@@ -214,7 +214,7 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
             v.as_integer()
                 .and_then(|n| u32::try_from(n).ok())
                 .filter(|n| *n > 0)
-                .ok_or("secs는 1 이상의 정수(초)여야 합니다")?,
+                .ok_or("secs must be a positive integer (seconds)")?,
         ),
     };
     let script = string(p.get("script"), "script")?;
@@ -226,32 +226,32 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
         .count()
         != 1
     {
-        return Err("script, inline, copy 중 1개만 지정해야 합니다".into());
+        return Err("set exactly one of script, inline and copy".into());
     }
     if copy.is_none() && p.contains_key("to") {
-        return Err("to는 copy에만 지정할 수 있습니다".into());
+        return Err("to can only be used with copy".into());
     }
     if script.is_none() && (p.contains_key("args") || p.contains_key("env")) {
-        return Err("args와 env는 script에만 지정할 수 있습니다".into());
+        return Err("args and env can only be used with script".into());
     }
     let p = if let Some(path) = script {
         let args = match p.get("args") {
             None => Vec::new(),
             Some(a) => a
                 .as_array()
-                .ok_or("args는 문자열 목록이어야 합니다")?
+                .ok_or("args must be an array of strings")?
                 .iter()
                 .map(|x| {
                     x.as_str()
                         .map(String::from)
-                        .ok_or("args는 문자열 목록이어야 합니다")
+                        .ok_or("args must be an array of strings")
                 })
                 .collect::<Result<Vec<_>, _>>()?,
         };
         let mut env = BTreeMap::new();
         if let Some(e) = p.get("env") {
             for (k, v) in table(e, "env")? {
-                let v = v.as_str().ok_or("env 값은 문자열이어야 합니다")?;
+                let v = v.as_str().ok_or("env values must be strings")?;
                 env.insert(k.clone(), v.to_string());
             }
         }
@@ -259,8 +259,8 @@ fn read_provision(v: &Value) -> Result<ProvT, String> {
     } else if let Some(command) = inline {
         Provision::Inline { command }
     } else {
-        let source = copy.expect("위에서 3가지 중 1개임을 확인했습니다");
-        let to = string(p.get("to"), "to")?.ok_or("copy에는 to(게스트 경로)가 필요합니다")?;
+        let source = copy.expect("checked above that exactly one of the three is set");
+        let to = string(p.get("to"), "to")?.ok_or("copy requires to (the path on the guest)")?;
         Provision::Copy { source, to }
     };
     Ok(ProvT {
@@ -287,23 +287,23 @@ pub fn expand(t: &Template) -> Result<Lab, String> {
     };
     let s = |v: &Option<String>, what: &str| {
         v.as_ref()
-            .map(|x| placeholder::expand(x, &top).map_err(|e| format!("[lab]의 {what}: {e}")))
+            .map(|x| placeholder::expand(x, &top).map_err(|e| format!("[lab] {what}: {e}")))
             .transpose()
     };
     let mut nodes = Vec::new();
     for (k, n) in t.nodes.iter().enumerate() {
-        let at = |e: String| format!("[[node]] {}번째({}): {e}", k + 1, n.name);
+        let at = |e: String| format!("[[node]] #{} ({}): {e}", k + 1, n.name);
         match &n.count {
             None => nodes.push(expand_node(n, &top).map_err(at)?),
             Some(c) => {
                 let count = int(c, &top).map_err(|e| at(format!("count: {e}")))?;
                 if count < 0 {
-                    return Err(at(format!("count가 0보다 작습니다: {count}")));
+                    return Err(at(format!("count is negative: {count}")));
                 }
                 // 호스트 전용 네트워크 1개(/24)에 들어가는 수를 넘으면 오타로 본다
                 if count > MAX_COUNT {
                     return Err(at(format!(
-                        "count가 너무 큽니다: {count}({MAX_COUNT} 이하)"
+                        "count is too large: {count} (at most {MAX_COUNT})"
                     )));
                 }
                 for i in 1..=count {
@@ -338,7 +338,7 @@ fn expand_node(n: &NodeT, scope: &Scope) -> Result<Node, String> {
         None => None,
         Some(v) => Some(
             v.parse::<Ipv4Addr>()
-                .map_err(|_| format!("ip가 IPv4 주소가 아닙니다: {v:?}"))?,
+                .map_err(|_| format!("ip is not an IPv4 address: {v:?}"))?,
         ),
     };
     let int_of = |v: &Option<Num>, what: &str| -> Result<Option<i64>, String> {
@@ -347,11 +347,11 @@ fn expand_node(n: &NodeT, scope: &Scope) -> Result<Node, String> {
             .transpose()
     };
     let u32_of = |v: Option<i64>, what: &str| {
-        v.map(|x| u32::try_from(x).map_err(|_| format!("{what}: 범위를 벗어납니다: {x}")))
+        v.map(|x| u32::try_from(x).map_err(|_| format!("{what}: out of range: {x}")))
             .transpose()
     };
     let ssh_port = int_of(&n.ssh_port, "ssh_port")?
-        .map(|x| u16::try_from(x).map_err(|_| format!("ssh_port가 포트 번호가 아닙니다: {x}")))
+        .map(|x| u16::try_from(x).map_err(|_| format!("ssh_port is not a port number: {x}")))
         .transpose()?;
     let provision = n
         .provision
@@ -410,12 +410,12 @@ fn int(v: &Num, scope: &Scope) -> Result<i64, String> {
 pub fn write(t: &Template) -> String {
     let mut s = String::new();
     s.push_str(
-        "# k8slab 설정 파일(TOML 문법). 같은 폴더에 Vagrantfile이 있어도 이 파일을 먼저 읽습니다.\n",
+        "# k8slab config file (TOML). k8slab reads this file first even if a Vagrantfile is in the same folder.\n",
     );
     let has_vars = t.vars.iter().any(|l| matches!(l, VarLine::Var { .. }));
-    s.push_str("# Vagrantfile에서 만들었습니다(k8slab convert).");
+    s.push_str("# Created from the Vagrantfile (k8slab convert).");
     if has_vars {
-        s.push_str(" [vars]의 값을 바꾸면 노드 설정이 따라 바뀝니다.");
+        s.push_str(" Changing a value in [vars] changes the node settings that use it.");
     }
     s.push('\n');
     if !t.vars.is_empty() {
@@ -579,14 +579,18 @@ fn key(k: &str) -> String {
 }
 
 fn table<'a>(v: &'a Value, what: &str) -> Result<&'a Table, String> {
-    v.as_table().ok_or_else(|| format!("{what}: 표여야 합니다"))
+    v.as_table()
+        .ok_or_else(|| format!("{what}: must be a table"))
 }
 
 fn string(v: Option<&Value>, what: &str) -> Result<Option<String>, String> {
     match v {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(other) => Err(format!("{what}: 문자열이어야 합니다: {}", other.type_str())),
+        Some(other) => Err(format!(
+            "{what}: must be a string (got {})",
+            other.type_str()
+        )),
     }
 }
 
@@ -596,7 +600,7 @@ fn num(v: Option<&Value>, what: &str) -> Result<Option<Num>, String> {
         Some(Value::Integer(n)) => Ok(Some(Num::Int(*n))),
         Some(Value::String(s)) => Ok(Some(Num::Str(s.clone()))),
         Some(other) => Err(format!(
-            "{what}: 정수나 문자열이어야 합니다: {}",
+            "{what}: must be an integer or a string (got {})",
             other.type_str()
         )),
     }
@@ -606,7 +610,7 @@ fn only_keys(t: &Table, allowed: &[&str], what: &str) -> Result<(), String> {
     for k in t.keys() {
         if !allowed.contains(&k.as_str()) {
             return Err(format!(
-                "{what}에 모르는 키가 있습니다: {k}(사용할 수 있는 키: {})",
+                "unknown key in {what}: {k} (allowed keys: {})",
                 allowed.join(", ")
             ));
         }
@@ -726,7 +730,7 @@ ssh_port = "6010{i}"
             r#"{ inline = "echo \"hi\"" }"#,
             r#"{ inline = "x", script = "y" }"#,
         );
-        assert!(err(&both).contains("1개만"));
+        assert!(err(&both).contains("exactly one"));
         let no_to = SAMPLE.replace(r#", to = "/tmp/b.sh""#, "");
         assert!(err(&no_to).contains("to"));
         let inline_args = SAMPLE.replace(
@@ -739,15 +743,15 @@ ssh_port = "6010{i}"
     #[test]
     fn rejects_bad_values() {
         assert!(err(&SAMPLE.replace("192.168.1.10\"", "192.168.1\"")).contains("IPv4"));
-        assert!(err(&SAMPLE.replace("/k8s-U", "k8s-U")).contains("/로 시작"));
+        assert!(err(&SAMPLE.replace("/k8s-U", "k8s-U")).contains("start with /"));
         assert!(err("[lab]\nbox = \"b\"\n").contains("[[node]]"));
         assert!(
             err(&SAMPLE.replace("sysnet4admin/Ubuntu-k8s", "sysnet4admin/CentOS-k8s"))
-                .contains("지원하지 않는 box")
+                .contains("unsupported box")
         );
-        assert!(err(&SAMPLE.replace("N = 2", "i = 2")).contains("i는"));
+        assert!(err(&SAMPLE.replace("N = 2", "i = 2")).contains("i is reserved"));
         assert!(err(&SAMPLE.replace("cp-k8s-{k8s_V[0..5]}", "cp-{i}")).contains("count"));
-        assert!(err(&SAMPLE.replace("\"6010{i}\"", "\"601{k8s_V}\"")).contains("정수"));
+        assert!(err(&SAMPLE.replace("\"6010{i}\"", "\"601{k8s_V}\"")).contains("not an integer"));
         assert!(
             err(&SAMPLE.replace("count = \"{N}\"", "count = 1\ncount2 = 1")).contains("count2")
         );
@@ -757,16 +761,16 @@ ssh_port = "6010{i}"
     fn count_bounds() {
         let nodes = |src: &str| parse(src).map(|l| l.nodes.len());
         assert_eq!(nodes(&SAMPLE.replace("N = 2", "N = 0")), Ok(1));
-        assert!(err(&SAMPLE.replace("N = 2", "N = -1")).contains("0보다 작습니다"));
-        assert!(err(&SAMPLE.replace("count = \"{N}\"", "count = -1")).contains("0보다 작습니다"));
-        assert!(err(&SAMPLE.replace("N = 2", "N = 30000000")).contains("너무 큽니다"));
+        assert!(err(&SAMPLE.replace("N = 2", "N = -1")).contains("negative"));
+        assert!(err(&SAMPLE.replace("count = \"{N}\"", "count = -1")).contains("negative"));
+        assert!(err(&SAMPLE.replace("N = 2", "N = 30000000")).contains("too large"));
     }
 
     #[test]
     fn names_the_problem() {
         assert!(err(&SAMPLE.replace("\"w{i}-k8s\"", "\"w{i-k8s\"")).contains('}'));
         assert!(err(&SAMPLE.replace("\"w{i}-k8s\"", "\"awk {print 1}\""))
-            .contains("그대로 적을 수 없습니다"));
+            .contains("cannot contain a literal {"));
         assert!(err(&SAMPLE.replace("group =", "grup =")).contains("grup"));
         assert!(err(&SAMPLE.replace("{ copy = ", "{ cpy = \"x\", copy = ")).contains("cpy"));
         assert!(err(&format!("extra = 1\n{SAMPLE}")).contains("extra"));

@@ -42,10 +42,10 @@ pub fn convert(src: &str) -> Result<(String, Vec<String>), String> {
 
     let text = k8slabfile::write(&t);
     let got = k8slabfile::parse(&text)
-        .map_err(|e| format!("옮긴 k8slabfile을 다시 읽지 못했습니다(k8slab 버그): {e}"))?;
+        .map_err(|e| format!("failed to read back the converted k8slabfile (k8slab bug): {e}"))?;
     if let Some(d) = first_diff("k8slabfile", &got, "Vagrantfile", &want) {
         return Err(format!(
-            "옮긴 k8slabfile을 펼친 결과가 Vagrantfile 실행 결과와 다릅니다(k8slab 버그). {d}"
+            "the converted k8slabfile does not expand to the same result as the Vagrantfile (k8slab bug). {d}"
         ));
     }
     Ok((text, notes))
@@ -65,10 +65,10 @@ impl Val {
         let s = match self {
             Val::Int(n) => n.to_string(),
             Val::Str(s) => s.clone(),
-            Val::List(_) => return Err("배열은 문자열에 넣을 수 없습니다".into()),
+            Val::List(_) => return Err("an array cannot be put in a string".into()),
         };
         if s.contains('{') {
-            return Err(format!("값 {s:?}에 {{가 들어 있어 옮길 수 없습니다"));
+            return Err(format!("value {s:?} contains {{ and cannot be converted"));
         }
         Ok(s)
     }
@@ -95,17 +95,17 @@ impl<'a> Top<'a> {
             match s {
                 Stmt::Assign(name, e) => {
                     if values.contains_key(name) || arch_var.as_ref() == Some(name) {
-                        return Err(format!("변수 {name}: 다시 대입하는 것은 옮길 수 없습니다"));
+                        return Err(format!("variable {name}: reassignment cannot be converted"));
                     }
                     if name == "i" {
                         return Err(
-                            "변수 이름 i는 k8slabfile에서 count의 순번이라 옮길 수 없습니다".into(),
+                            "variable name i cannot be converted because k8slabfile uses i as the count index".into(),
                         );
                     }
                     if is_uname(e) {
                         arch_var = Some(name.clone());
                     } else {
-                        let v = literal(e).map_err(|m| format!("변수 {name}: {m}"))?;
+                        let v = literal(e).map_err(|m| format!("variable {name}: {m}"))?;
                         values.insert(name.clone(), v);
                     }
                 }
@@ -117,23 +117,22 @@ impl<'a> Top<'a> {
                     ..
                 }) if name == "configure" && matches!(&**r, Expr::Var(v) if v == "Vagrant") => {
                     if configure.is_some() {
-                        return Err("Vagrant.configure가 2번 이상 나옵니다".into());
+                        return Err("Vagrant.configure appears more than once".into());
                     }
                     let config = b
                         .params
                         .first()
-                        .ok_or("Vagrant.configure 블록에 인자가 없습니다")?;
+                        .ok_or("the Vagrant.configure block has no parameter")?;
                     configure = Some((config.clone(), b.body.as_slice(), *line));
                 }
                 _ => {
                     return Err(
-                        "최상위에는 변수 정의와 Vagrant.configure만 옮길 수 있습니다".into(),
+                        "only variable definitions and Vagrant.configure can be converted at the top level".into(),
                     )
                 }
             }
         }
-        let (config, body, configure_line) =
-            configure.ok_or("Vagrant.configure를 찾지 못했습니다")?;
+        let (config, body, configure_line) = configure.ok_or("Vagrant.configure not found")?;
         let mut top = Top {
             values,
             arch_var,
@@ -407,7 +406,7 @@ impl<'a> Pass<'a> {
                     }
                 }
                 let [param] = b.params.as_slice() else {
-                    return Err("each 블록의 인자는 1개여야 합니다".into());
+                    return Err("an each block must have exactly one parameter".into());
                 };
                 self.check_param(param)?;
                 for item in self.items(r)? {
@@ -438,12 +437,12 @@ impl<'a> Pass<'a> {
             other => {
                 let at = match other {
                     Stmt::AttrAssign { line, .. } | Stmt::Expr(Expr::Call { line, .. }) => {
-                        format!("{line}번째 줄: ")
+                        format!("line {line}: ")
                     }
                     _ => String::new(),
                 };
                 Err(format!(
-                    "{at}Vagrant.configure 안에서는 define과 each 반복만 옮길 수 있습니다(config.ssh 같은 설정은 옮길 수 없습니다)"
+                    "{at}only define and each loops can be converted inside Vagrant.configure (settings such as config.ssh cannot be converted)"
                 ))
             }
         }
@@ -458,16 +457,16 @@ impl<'a> Pass<'a> {
             ..
         } = e
         else {
-            unreachable!("is_define으로 확인했습니다")
+            unreachable!("checked by is_define")
         };
         if !kwargs.is_empty() {
-            return Err("define의 옵션(autostart 등)은 옮길 수 없습니다".into());
+            return Err("define options (such as autostart) cannot be converted".into());
         }
         let [name] = args.as_slice() else {
-            return Err("define에는 이름 1개만 있어야 합니다".into());
+            return Err("define must have exactly one name".into());
         };
         let [param] = b.params.as_slice() else {
-            return Err("define 블록의 인자는 1개여야 합니다".into());
+            return Err("a define block must have exactly one parameter".into());
         };
         let mut acc = Acc::default();
         acc.node.comments = std::mem::take(&mut self.pending);
@@ -479,7 +478,7 @@ impl<'a> Pass<'a> {
         acc.notes = notes;
         for s in &b.body {
             self.vm_stmt(s, param, &mut acc)
-                .map_err(|m| format!("{}번째 줄의 VM {}: {m}", line, acc.node.name))?;
+                .map_err(|m| format!("VM {} (line {line}): {m}", acc.node.name))?;
         }
         self.finish(acc);
         Ok(())
@@ -522,10 +521,10 @@ impl<'a> Pass<'a> {
                     "box_url" => (&mut acc.box_url, "box_url"),
                     "box_version" => (&mut acc.box_version, "box_version"),
                     "host_name" | "hostname" => (&mut acc.node.hostname, "hostname"),
-                    other => return Err(format!("vm.{other}: 옮길 수 없습니다")),
+                    other => return Err(format!("vm.{other} cannot be converted")),
                 };
                 if slot.replace(v).is_some() {
-                    return Err(format!("{key}: 2번 지정했습니다"));
+                    return Err(format!("{key} is set twice"));
                 }
                 if key == "hostname" {
                     self.note(&mut acc.notes, "hostname", *line);
@@ -542,9 +541,9 @@ impl<'a> Pass<'a> {
             }) if is_vm(r, p) => match name.as_str() {
                 "provider" => {
                     let kind = args.first().map(|a| self.text(a)).transpose()?;
-                    let b = block.as_ref().ok_or("provider에 블록이 없습니다")?;
+                    let b = block.as_ref().ok_or("provider has no block")?;
                     let [vb] = b.params.as_slice() else {
-                        return Err("provider 블록의 인자는 1개여야 합니다".into());
+                        return Err("a provider block must have exactly one parameter".into());
                     };
                     match kind.as_deref() {
                         Some("virtualbox") => {
@@ -558,7 +557,7 @@ impl<'a> Pass<'a> {
                                 self.provider_stmt(x, vb, false, acc)?;
                             }
                         }
-                        other => return Err(format!("지원하지 않는 provider: {other:?}")),
+                        other => return Err(format!("unsupported provider: {other:?}")),
                     }
                     Ok(())
                 }
@@ -569,7 +568,7 @@ impl<'a> Pass<'a> {
                         .any(|(k, v)| k == "disabled" && matches!(v, Expr::Bool(true)));
                     if !off || kwargs.len() != 1 {
                         return Err(
-                            "공유 폴더(synced_folder)는 옮길 수 없습니다. disabled: true만 다룹니다"
+                            "synced folders (synced_folder) cannot be converted; only disabled: true is accepted"
                                 .into(),
                         );
                     }
@@ -586,7 +585,7 @@ impl<'a> Pass<'a> {
                     });
                     Ok(())
                 }
-                other => Err(format!("vm.{other}: 옮길 수 없습니다")),
+                other => Err(format!("vm.{other} cannot be converted")),
             },
             Stmt::If {
                 branches,
@@ -597,7 +596,10 @@ impl<'a> Pass<'a> {
                 }
                 Ok(())
             }
-            _ => Err("vm 설정(box, provider, network, provision 등)만 옮길 수 있습니다".into()),
+            _ => Err(
+                "only vm settings (box, provider, network, provision and so on) can be converted"
+                    .into(),
+            ),
         }
     }
 
@@ -624,30 +626,30 @@ impl<'a> Pass<'a> {
                     }
                     ("cpus", true) => {
                         if acc.vb_cpus.replace(n(self)?).is_some() {
-                            return Err("cpus: 2번 지정했습니다".into());
+                            return Err("cpus is set twice".into());
                         }
                         self.note(&mut acc.notes, "cpus", *line);
                     }
                     ("memory", true) => {
                         if acc.vb_memory.replace(n(self)?).is_some() {
-                            return Err("memory: 2번 지정했습니다".into());
+                            return Err("memory is set twice".into());
                         }
                         self.note(&mut acc.notes, "memory", *line);
                     }
                     ("cpus", false) => {
                         if acc.vm_cpus.replace(n(self)?).is_some() {
-                            return Err("cpus: 2번 지정했습니다".into());
+                            return Err("cpus is set twice".into());
                         }
                         self.note(&mut acc.vm_notes, "cpus", *line);
                     }
                     ("memory", false) => {
                         if acc.vm_memory.replace(n(self)?).is_some() {
-                            return Err("memory: 2번 지정했습니다".into());
+                            return Err("memory is set twice".into());
                         }
                         self.note(&mut acc.vm_notes, "memory", *line);
                     }
                     ("gui", false) => {}
-                    (other, _) => return Err(format!("provider의 {other}: 옮길 수 없습니다")),
+                    (other, _) => return Err(format!("provider: {other} cannot be converted")),
                 }
                 Ok(())
             }
@@ -658,7 +660,7 @@ impl<'a> Pass<'a> {
                 ..
             }) if name == "customize" && var_name(r) == Some(vb) && virtualbox => {
                 let [Expr::Array(items)] = args.as_slice() else {
-                    return Err("customize에는 목록 1개가 와야 합니다".into());
+                    return Err("customize must take exactly one list".into());
                 };
                 match items.as_slice() {
                     [a, Expr::Sym(id), c, g]
@@ -667,11 +669,11 @@ impl<'a> Pass<'a> {
                             && self.text(c)? == "--groups" =>
                     {
                         if acc.group.replace(self.text(g)?).is_some() {
-                            return Err("--groups가 2번 이상 나옵니다".into());
+                            return Err("--groups appears more than once".into());
                         }
                         Ok(())
                     }
-                    _ => Err("customize는 modifyvm --groups만 옮길 수 있습니다".into()),
+                    _ => Err("only modifyvm --groups can be converted in customize".into()),
                 }
             }
             Stmt::If {
@@ -683,7 +685,7 @@ impl<'a> Pass<'a> {
                 }
                 Ok(())
             }
-            _ => Err("provider 블록 안의 이 설정은 옮길 수 없습니다".into()),
+            _ => Err("this setting in the provider block cannot be converted".into()),
         }
     }
 
@@ -695,18 +697,18 @@ impl<'a> Pass<'a> {
         acc: &mut Acc,
     ) -> Result<(), String> {
         let [kind] = args else {
-            return Err("network에는 종류 1개가 와야 합니다".into());
+            return Err("network must have exactly one type".into());
         };
         match self.text(kind)?.as_str() {
             "private_network" => {
                 let [(k, ip)] = kwargs else {
-                    return Err("private_network는 ip만 옮길 수 있습니다".into());
+                    return Err("only ip can be converted for private_network".into());
                 };
                 if k != "ip" {
-                    return Err(format!("private_network의 {k}: 옮길 수 없습니다"));
+                    return Err(format!("private_network: {k} cannot be converted"));
                 }
                 if acc.node.ip.replace(self.text(ip)?).is_some() {
-                    return Err("private_network는 1개만 옮길 수 있습니다".into());
+                    return Err("only one private_network can be converted".into());
                 }
                 self.note(&mut acc.notes, "ip", line);
             }
@@ -717,36 +719,39 @@ impl<'a> Pass<'a> {
                         "guest" if matches!(v, Expr::Int(22)) => {}
                         "guest" => {
                             return Err(
-                                "게스트 22번(SSH) 외의 포트 포워딩은 옮길 수 없습니다".into()
+                                "only port forwarding for guest port 22 (SSH) can be converted"
+                                    .into(),
                             )
                         }
                         "host" => host = Some(self.num(v)?),
                         "auto_correct" => {}
                         "id" if self.text(v)? == "ssh" => {}
-                        other => return Err(format!("forwarded_port의 {other}: 옮길 수 없습니다")),
+                        other => {
+                            return Err(format!("forwarded_port: {other} cannot be converted"))
+                        }
                     }
                 }
-                let host = host.ok_or("forwarded_port에 host가 없습니다")?;
+                let host = host.ok_or("forwarded_port has no host")?;
                 if acc.node.ssh_port.replace(host).is_some() {
-                    return Err("SSH 포트 포워딩이 2개 이상입니다".into());
+                    return Err("more than one SSH port forwarding is defined".into());
                 }
                 self.note(&mut acc.notes, "ssh_port", line);
             }
-            other => return Err(format!("지원하지 않는 network: {other}")),
+            other => return Err(format!("unsupported network: {other}")),
         }
         Ok(())
     }
 
     fn provision(&mut self, args: &[Expr], kwargs: &[(String, Expr)]) -> Result<Provision, String> {
         let [kind] = args else {
-            return Err("provision에는 종류 1개가 와야 합니다".into());
+            return Err("provision must have exactly one type".into());
         };
         let get = |k: &str| kwargs.iter().find(|(n, _)| n == k).map(|(_, v)| v);
         match self.text(kind)?.as_str() {
             "shell" => {
                 for (k, _) in kwargs {
                     if !["path", "inline", "args", "env"].contains(&k.as_str()) {
-                        return Err(format!("shell provision의 {k}: 옮길 수 없습니다"));
+                        return Err(format!("shell provision: {k} cannot be converted"));
                     }
                 }
                 match (get("path"), get("inline")) {
@@ -768,7 +773,7 @@ impl<'a> Pass<'a> {
                                     || value.is_some_and(|x| x.contains(char::is_whitespace))
                                 {
                                     return Err(format!(
-                                        "공백이 든 args를 목록 없이 지정한 것은 옮길 수 없습니다: {v:?}"
+                                        "args with spaces given without a list cannot be converted: {v:?}"
                                     ));
                                 }
                                 vec![v]
@@ -777,7 +782,7 @@ impl<'a> Pass<'a> {
                         let mut env = BTreeMap::new();
                         if let Some(e) = get("env") {
                             let Expr::Hash(pairs) = e else {
-                                return Err("env는 해시여야 합니다".into());
+                                return Err("env must be a hash".into());
                             };
                             for (k, v) in pairs {
                                 let k = match k {
@@ -795,31 +800,29 @@ impl<'a> Pass<'a> {
                     }
                     (None, Some(inline)) => {
                         if get("args").is_some() || get("env").is_some() {
-                            return Err(
-                                "inline에 args나 env를 지정하는 경우는 옮길 수 없습니다".into()
-                            );
+                            return Err("args or env with inline cannot be converted".into());
                         }
                         Ok(Provision::Inline {
                             command: self.text(inline)?,
                         })
                     }
-                    _ => Err("shell provision에는 path와 inline 중 1개만 있어야 합니다".into()),
+                    _ => Err("shell provision needs exactly one of path and inline".into()),
                 }
             }
             "file" => {
                 for (k, _) in kwargs {
                     if !["source", "destination"].contains(&k.as_str()) {
-                        return Err(format!("file provision의 {k}: 옮길 수 없습니다"));
+                        return Err(format!("file provision: {k} cannot be converted"));
                     }
                 }
-                let source = get("source").ok_or("file provision에 source가 없습니다")?;
-                let to = get("destination").ok_or("file provision에 destination이 없습니다")?;
+                let source = get("source").ok_or("file provision has no source")?;
+                let to = get("destination").ok_or("file provision has no destination")?;
                 Ok(Provision::Copy {
                     source: self.text(source)?,
                     to: self.text(to)?,
                 })
             }
-            other => Err(format!("지원하지 않는 provision: {other}")),
+            other => Err(format!("unsupported provision: {other}")),
         }
     }
 
@@ -834,7 +837,7 @@ impl<'a> Pass<'a> {
                 Some(lit) => lit == self.arch,
                 None => {
                     let Expr::Eq(a, b, false) = c else {
-                        return Err("조건은 == 비교만 옮길 수 있습니다".into());
+                        return Err("only == comparisons can be converted in conditions".into());
                     };
                     self.eval(a)? == self.eval(b)?
                 }
@@ -855,7 +858,9 @@ impl<'a> Pass<'a> {
                     match s {
                         StrSeg::Lit(t) => {
                             if t.contains('{') {
-                                return Err(format!("{{가 든 문자열은 옮길 수 없습니다: {t:?}"));
+                                return Err(format!(
+                                    "strings containing {{ cannot be converted: {t:?}"
+                                ));
                             }
                             out.push_str(t);
                         }
@@ -878,7 +883,9 @@ impl<'a> Pass<'a> {
                 return val.text();
             }
             if self.top.arch_var.as_deref() == Some(v) {
-                return Err(format!("{v}(uname -m)는 ARCH 조건에만 사용할 수 있습니다"));
+                return Err(format!(
+                    "{v} (uname -m) can be used only in ARCH conditions"
+                ));
             }
             if self.top.kept(v) {
                 return Ok(format!("{{{v}}}"));
@@ -887,7 +894,7 @@ impl<'a> Pass<'a> {
                 .top
                 .values
                 .get(v)
-                .ok_or_else(|| format!("정의되지 않은 이름: {v}"))?
+                .ok_or_else(|| format!("undefined name: {v}"))?
                 .text();
         }
         match e {
@@ -903,7 +910,7 @@ impl<'a> Pass<'a> {
                 }
                 self.eval(e)?.text()
             }
-            _ => Err("이 식은 옮길 수 없습니다(변수, 잘라내기, 인덱스만 옮깁니다)".into()),
+            _ => Err("this expression cannot be converted (only variables, slices and indexes are converted)".into()),
         }
     }
 
@@ -927,12 +934,12 @@ impl<'a> Pass<'a> {
             }
             if self.top.kept(v) {
                 return Err(format!(
-                    "변수 {v}: [vars]에 두는 변수라서 이 모양으로는 옮길 수 없습니다(문자열 잘라내기는 {v}[숫자..숫자]만 옮깁니다)"
+                    "variable {v}: kept in [vars], so it cannot be converted in this form (string slices are converted only as {v}[number..number])"
                 ));
             }
             if self.count_var.as_deref() == Some(v) {
                 return Err(format!(
-                    "반복 변수 {v}의 값을 고정할 수 없습니다(k8slab 버그)"
+                    "cannot fix the value of loop variable {v} (k8slab bug)"
                 ));
             }
             return self
@@ -940,24 +947,24 @@ impl<'a> Pass<'a> {
                 .values
                 .get(v)
                 .cloned()
-                .ok_or_else(|| format!("정의되지 않은 이름: {v}"));
+                .ok_or_else(|| format!("undefined name: {v}"));
         }
         match e {
             Expr::Int(n) => Ok(Val::Int(*n)),
             Expr::Str(_) => Ok(Val::Str(
-                literal_str(e).ok_or("식이 든 문자열은 계산할 수 없습니다")?,
+                literal_str(e).ok_or("strings with expressions cannot be evaluated")?,
             )),
             Expr::Index(base, idx) => match (self.eval(base)?, &**idx) {
                 (Val::List(items), i) => match self.eval(i)? {
                     Val::Int(k) => usize::try_from(k)
                         .ok()
                         .and_then(|k| items.get(k).cloned())
-                        .ok_or_else(|| format!("인덱스 {k}가 범위를 벗어납니다")),
-                    _ => Err("배열 인덱스는 정수여야 합니다".into()),
+                        .ok_or_else(|| format!("index {k} is out of range")),
+                    _ => Err("an array index must be an integer".into()),
                 },
-                _ => Err("이 인덱스는 옮길 수 없습니다".into()),
+                _ => Err("this index cannot be converted".into()),
             },
-            _ => Err("이 식은 계산할 수 없습니다".into()),
+            _ => Err("this expression cannot be evaluated".into()),
         }
     }
 
@@ -966,19 +973,21 @@ impl<'a> Pass<'a> {
         match recv {
             Expr::Range(a, b, false) => match (self.eval(a)?, self.eval(b)?) {
                 (Val::Int(a), Val::Int(b)) => Ok((a..=b).map(Val::Int).collect()),
-                _ => Err("범위의 양끝은 정수여야 합니다".into()),
+                _ => Err("both ends of a range must be integers".into()),
             },
-            Expr::Range(_, _, true) => Err("끝을 뺀 범위(...)는 옮길 수 없습니다".into()),
+            Expr::Range(_, _, true) => Err("exclusive ranges (...) cannot be converted".into()),
             e => match self.eval(e)? {
                 Val::List(items) => Ok(items),
-                _ => Err("each는 범위나 배열에만 옮길 수 있습니다".into()),
+                _ => Err("each can be converted only on a range or an array".into()),
             },
         }
     }
 
     fn check_param(&self, p: &str) -> Result<(), String> {
         if self.top.values.contains_key(p) {
-            return Err(format!("반복 변수 {p}: 최상위 변수와 이름이 같습니다"));
+            return Err(format!(
+                "loop variable {p} has the same name as a top-level variable"
+            ));
         }
         Ok(())
     }
@@ -1031,7 +1040,7 @@ impl<'a> Pass<'a> {
     /// 노드마다 옮긴 주석의 줄 번호도 돌려준다
     fn template(&mut self) -> Result<(Template, Vec<HashSet<usize>>), String> {
         let accs = std::mem::take(&mut self.accs);
-        let first = accs.first().ok_or("정의된 VM이 없습니다")?;
+        let first = accs.first().ok_or("no VMs are defined")?;
         let key = |a: &Acc| {
             (
                 a.box_name.clone(),
@@ -1046,12 +1055,12 @@ impl<'a> Pass<'a> {
                 let what = if (a.box_name.clone(), a.box_url.clone(), a.box_version.clone())
                     != (k0.0.clone(), k0.1.clone(), k0.2.clone())
                 {
-                    "box 설정"
+                    "box settings"
                 } else {
-                    "VirtualBox 그룹"
+                    "VirtualBox groups"
                 };
                 return Err(format!(
-                    "VM마다 {what}이 다릅니다: {}와 {}",
+                    "{what} differ between VMs: {} and {}",
                     first.node.name, a.node.name
                 ));
             }
@@ -1061,7 +1070,7 @@ impl<'a> Pass<'a> {
         let t = Template {
             vars: Vec::new(),
             lab: LabT {
-                box_name: box_name.ok_or("box가 없습니다")?,
+                box_name: box_name.ok_or("box is missing")?,
                 box_url,
                 box_version,
                 group,
@@ -1087,25 +1096,25 @@ fn merge(arm: Pair, x86: Pair) -> Result<(Template, Vec<String>, HashSet<usize>)
         {
             (None, Some(v)) => {
                 notes.push(format!(
-                    "arm64 결과에 {what}이 없어 x86_64 결과의 값을 사용합니다: {v}"
+                    "the arm64 result has no {what}; using the x86_64 value: {v}"
                 ));
                 *a = x.clone();
             }
             (Some(v), None) => {
                 notes.push(format!(
-                    "x86_64 결과에 {what}이 없어 arm64 결과의 값을 사용합니다: {v}"
+                    "the x86_64 result has no {what}; using the arm64 value: {v}"
                 ));
                 *x = a.clone();
             }
             _ => {}
         };
-    fill("VirtualBox 그룹", &mut arm.lab.group, &mut x86.lab.group);
+    fill("VirtualBox group", &mut arm.lab.group, &mut x86.lab.group);
     if arm.nodes.len() != x86.nodes.len() {
-        return Err("arm64와 x86_64에서 VM 수가 다릅니다".into());
+        return Err("the number of VMs differs between arm64 and x86_64".into());
     }
     for (k, (a, x)) in arm.nodes.iter_mut().zip(x86.nodes.iter_mut()).enumerate() {
         let x86_side = a.vm_name.is_none() && x.vm_name.is_some();
-        let what = format!("{}의 VM 이름", a.name);
+        let what = format!("VM name for {}", a.name);
         fill(&what, &mut a.vm_name, &mut x.vm_name);
         let strip = |n: &NodeT| NodeT {
             comments: Vec::new(),
@@ -1124,7 +1133,7 @@ fn merge(arm: Pair, x86: Pair) -> Result<(Template, Vec<String>, HashSet<usize>)
         };
         if strip(a) != strip(x) {
             return Err(format!(
-                "arm64와 x86_64에서 VM {}의 설정이 달라 1개로 정할 수 없습니다",
+                "VM {} has different settings on arm64 and x86_64 and cannot be merged",
                 a.name
             ));
         }
@@ -1142,10 +1151,10 @@ fn merge(arm: Pair, x86: Pair) -> Result<(Template, Vec<String>, HashSet<usize>)
         dropped.extend(lose.difference(keep).copied());
     }
     if arm.lab.group != x86.lab.group {
-        return Err("arm64와 x86_64에서 VirtualBox 그룹이 다릅니다".into());
+        return Err("the VirtualBox group differs between arm64 and x86_64".into());
     }
     if arm.lab != x86.lab {
-        return Err("arm64와 x86_64에서 box 설정이 다릅니다".into());
+        return Err("box settings differ between arm64 and x86_64".into());
     }
     Ok((arm, notes, dropped))
 }
@@ -1185,7 +1194,7 @@ fn var_lines(
                     let value = match v {
                         Val::Int(n) => Var::Int(*n),
                         Val::Str(s) => Var::Str(s.clone()),
-                        Val::List(_) => unreachable!("배열은 [vars]에 두지 않습니다"),
+                        Val::List(_) => unreachable!("arrays are not kept in [vars]"),
                     };
                     let comment = trailing_comment(l);
                     if comment.is_some() {
@@ -1208,12 +1217,12 @@ fn var_lines(
                     out.pop();
                 }
                 notes.push(format!(
-                    "{name}(uname -m)는 옮기지 않았습니다. k8slab은 아키텍처와 관계없이 VirtualBox를 사용합니다"
+                    "{name} (uname -m) was not converted: k8slab uses VirtualBox on every architecture"
                 ));
             } else if top.values.contains_key(name) {
                 out.push((
                     VarLine::Comment(format!(
-                        "# {name}: [vars]에 두지 않고 노드에 값을 직접 적었습니다"
+                        "# {name}: written directly into the nodes instead of [vars]"
                     )),
                     None,
                 ));
@@ -1229,7 +1238,7 @@ fn var_lines(
         .find(|n| top.kept(n) && !seen.contains(*n))
     {
         return Err(format!(
-            "변수 {n}: 정의한 줄을 찾지 못했습니다(한 줄에 1개씩 정의해야 합니다)"
+            "variable {n}: could not find the line that defines it (define one variable per line)"
         ));
     }
     // 앞뒤 빈 줄을 지우고 이어진 빈 줄은 1줄로 줄인다
@@ -1269,9 +1278,9 @@ fn unused_comments(lines: &[&str], used: &HashSet<usize>) -> Vec<String> {
         .map(|(a, b, cnt)| {
             let first = lines[a - 1].trim();
             if cnt == 1 {
-                format!("옮기지 않은 주석({a}번째 줄): {first}")
+                format!("comment not copied (line {a}): {first}")
             } else {
-                format!("옮기지 않은 주석({a}~{b}번째 줄, {cnt}줄): {first} ...")
+                format!("comments not copied (lines {a}-{b}, {cnt} lines): {first} ...")
             }
         })
         .collect()
@@ -1280,13 +1289,13 @@ fn unused_comments(lines: &[&str], used: &HashSet<usize>) -> Vec<String> {
 fn literal(e: &Expr) -> Result<Val, String> {
     match e {
         Expr::Int(n) => Ok(Val::Int(*n)),
-        Expr::Str(_) => literal_str(e)
-            .map(Val::Str)
-            .ok_or_else(|| "식이 든 문자열은 변수 값으로 옮길 수 없습니다".into()),
+        Expr::Str(_) => literal_str(e).map(Val::Str).ok_or_else(|| {
+            "strings with expressions cannot be converted as variable values".into()
+        }),
         Expr::Array(items) => Ok(Val::List(
             items.iter().map(literal).collect::<Result<_, _>>()?,
         )),
-        _ => Err("값은 정수, 문자열, 배열만 옮길 수 있습니다".into()),
+        _ => Err("only integers, strings and arrays can be converted as values".into()),
     }
 }
 

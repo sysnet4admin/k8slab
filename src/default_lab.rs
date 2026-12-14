@@ -73,7 +73,7 @@ fn builtin() -> Template {
             .iter()
             .map(|(n, t)| (n.to_string(), t.to_string()))
             .collect(),
-        lab: lab::parse(BUILTIN[0].1).expect("넣어 둔 템플릿은 시험에서 확인했습니다"),
+        lab: lab::parse(BUILTIN[0].1).expect("the built-in template is checked by the tests"),
         fallback: None,
     }
 }
@@ -132,7 +132,7 @@ fn sources(lab: &Lab) -> Result<Vec<String>, String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
         if !safe {
-            return Err(format!("템플릿에 사용할 수 없는 파일 이름입니다: {name:?}"));
+            return Err(format!("file name not allowed in the template: {name:?}"));
         }
         if !out.contains(name) {
             out.push(name.clone());
@@ -158,17 +158,17 @@ pub fn place(cwd: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<Place
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let here = real(cwd);
     let filled = std::fs::read_dir(cwd)
-        .map_err(|e| format!("{} 읽기 실패: {e}", cwd.display()))?
+        .map_err(|e| format!("failed to read {}: {e}", cwd.display()))?
         .filter_map(Result::ok)
         .any(|e| !e.file_name().to_string_lossy().starts_with('.'));
     let why = if home.is_some_and(|h| real(h) == here) {
-        "홈 폴더"
+        "the home folder"
     } else if here.parent().is_none() {
-        "루트 폴더"
+        "the root folder"
     } else if temps.iter().any(|t| real(t) == here) {
-        "임시 폴더"
+        "a temporary folder"
     } else if filled {
-        "다른 파일이 있는 폴더"
+        "a folder with other files"
     } else {
         return Ok(Place::Here);
     };
@@ -179,7 +179,7 @@ pub fn place(cwd: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<Place
     let free = std::iter::once(first)
         .chain((2..).map(|i| cwd.join(format!("{FOLDER}-{i}"))))
         .find(|p| !p.exists())
-        .expect("빈 이름이 나올 때까지 찾습니다");
+        .expect("searches until a free name is found");
     Ok(Place::New(free, why))
 }
 
@@ -194,7 +194,7 @@ pub fn place_here(cwd: &Path) -> Result<Place, String> {
 
 /// 파일을 적는다. 이미 있는 파일은 덮어쓰지 않는다
 pub fn write(dir: &Path, t: &Template) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
     for (name, text) in &t.files {
         let p = dir.join(name);
         std::fs::OpenOptions::new()
@@ -202,7 +202,7 @@ pub fn write(dir: &Path, t: &Template) -> Result<(), String> {
             .create_new(true)
             .open(&p)
             .and_then(|mut f| f.write_all(text.as_bytes()))
-            .map_err(|e| format!("{} 저장 실패: {e}", p.display()))?;
+            .map_err(|e| format!("failed to write {}: {e}", p.display()))?;
     }
     Ok(())
 }
@@ -211,7 +211,7 @@ pub fn write(dir: &Path, t: &Template) -> Result<(), String> {
 pub fn describe(t: &Template, place: &Place) -> String {
     let mut l = vec![format!(
         "==> {}",
-        t.lab.title.0.as_deref().unwrap_or("기본 실습")
+        t.lab.title.0.as_deref().unwrap_or("Default lab")
     )];
     l.push(String::new());
     let vars = t.files[0]
@@ -224,9 +224,12 @@ pub fn describe(t: &Template, place: &Place) -> String {
     l.extend(vars.map(|v| format!("    {v}")));
     l.push(String::new());
     let mb: u32 = t.lab.nodes.iter().filter_map(|n| n.memory).sum();
+    let vms = match t.lab.nodes.len() {
+        1 => "1 VM".to_string(),
+        n => format!("{n} VMs"),
+    };
     l.push(format!(
-        "    VM {}대를 만들고 메모리 {} GB를 사용합니다.",
-        t.lab.nodes.len(),
+        "    The lab creates {vms} and uses {} GB of memory.",
         mb.div_ceil(1024)
     ));
     let ips: Vec<String> = t
@@ -236,19 +239,23 @@ pub fn describe(t: &Template, place: &Place) -> String {
         .filter_map(|n| n.ip.map(|i| i.to_string()))
         .collect();
     l.push(format!("    IP: {}", ips.join(", ")));
-    l.push("    강의 실습과 IP가 같으므로 동시에 실행할 수 없습니다.".into());
+    l.push("    The lecture labs use the same IPs, so they cannot run at the same time.".into());
     if let Some(e) = &t.fallback {
         l.push(String::new());
-        l.push("    최신 구성을 받지 못해 k8slab에 들어 있는 구성을 사용합니다.".into());
+        l.push(
+            "    Could not download the latest configuration, so using the built-in one.".into(),
+        );
         l.push(format!("    ({e})"));
     }
     l.push(String::new());
     match place {
         Place::New(d, why) => {
-            l.push(format!("    여기는 {why}라서 새 폴더를 만들어 둡니다."));
+            l.push(format!(
+                "    This is {why}, so the files go in a new folder:"
+            ));
             l.push(format!("      {}", d.display()));
         }
-        Place::Here => l.push("    파일은 이 폴더에 만듭니다.".into()),
+        Place::Here => l.push("    The files go in this folder.".into()),
         Place::Existing(_) => {}
     }
     l.join("\n")
@@ -265,8 +272,8 @@ pub type AskOnce<'a> = &'a dyn Fn(&str, &str) -> Result<Option<bool>, String>;
 /// 지금 파일을 `.k8slab/backup-<시각>/`에 남기고 워커 수(`N`)는 그대로 둔다. 파일을 바꿨으면 true다
 pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result<bool, String> {
     let path = dir.join(CONFIG);
-    let src =
-        std::fs::read_to_string(&path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))?;
+    let src = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let here = versions(&src)?;
     // 받지 못하면 묻지 않고 지금 구성으로 만든다. 바꾸라고 했으면 알린다
     let fetched = getter(url).and_then(|get| {
@@ -276,13 +283,15 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
     });
     let (get, config, latest) = match fetched {
         Ok(f) => f,
-        Err(e) if update => return Err(format!("최신 구성을 받지 못했습니다: {e}")),
+        Err(e) if update => {
+            return Err(format!("Could not download the latest configuration: {e}"))
+        }
         Err(_) => return Ok(false),
     };
     let diffs = differences(&here, &latest);
     if diffs.is_empty() {
         if update {
-            println!("이미 확인된 최신 구성입니다.\n");
+            println!("The lab already uses the latest verified configuration.\n");
         }
         return Ok(false);
     }
@@ -297,20 +306,22 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
         save(&state, &record, &sign)?;
         let answer = ask(
             &offer(&diffs, &backup),
-            "최신 구성으로 바꿔서 다시 만드시겠습니까?",
+            "Rebuild with the latest configuration?",
         )?;
         if answer != Some(true) {
             let now = match value(&here, "k8s_minor") {
-                Some(v) => format!("이 구성(Kubernetes {v})으로"),
-                None => "이 구성으로".into(),
+                Some(v) => format!("Using this configuration (Kubernetes {v})."),
+                None => "Using this configuration.".into(),
             };
             let again = if answer.is_some() {
-                " 이 질문은 다시 하지 않습니다."
+                " You will not be asked again."
             } else {
                 ""
             };
-            println!("    {now} 만듭니다.{again}");
-            println!("    나중에 바꾸려면 k8slab destroy -f 뒤 k8slab up --update를 실행하세요.\n");
+            println!("    {now}{again}");
+            println!(
+                "    To update later, run `k8slab destroy -f`, then run `k8slab up --update`.\n"
+            );
             return Ok(false);
         }
     }
@@ -321,34 +332,35 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
         lab::parse(&t.files[0].1)?;
     }
     let keep = state.join(&backup);
-    std::fs::create_dir_all(&keep).map_err(|e| format!("{} 만들기 실패: {e}", keep.display()))?;
+    std::fs::create_dir_all(&keep)
+        .map_err(|e| format!("failed to create {}: {e}", keep.display()))?;
     for (name, _) in &t.files {
         let old = dir.join(name);
         if old.is_file() {
             std::fs::copy(&old, keep.join(name))
-                .map_err(|e| format!("{} 백업 실패: {e}", old.display()))?;
+                .map_err(|e| format!("failed to back up {}: {e}", old.display()))?;
         }
     }
     for (name, text) in &t.files {
         let p = dir.join(name);
-        std::fs::write(&p, text).map_err(|e| format!("{} 저장 실패: {e}", p.display()))?;
+        std::fs::write(&p, text).map_err(|e| format!("failed to write {}: {e}", p.display()))?;
     }
     save(&state, &record, &sign)?;
-    println!("==> 최신 구성으로 바꿨습니다. 지금까지의 파일은 .k8slab/{backup}/에 있습니다.\n");
+    println!("==> Updated to the latest configuration (previous files are in .k8slab/{backup}/)\n");
     Ok(true)
 }
 
 fn save(state: &Path, record: &Path, sign: &str) -> Result<(), String> {
     std::fs::create_dir_all(state)
         .and_then(|_| std::fs::write(record, sign))
-        .map_err(|e| format!("{} 저장 실패: {e}", record.display()))
+        .map_err(|e| format!("failed to write {}: {e}", record.display()))
 }
 
 /// `[vars]`에서 워커 수(`N`)를 뺀 값. 파일에 적힌 순서다
 fn versions(src: &str) -> Result<Vec<(String, String)>, String> {
     let t: toml::Table = src
         .parse()
-        .map_err(|e| format!("k8slabfile 읽기 실패: {e}"))?;
+        .map_err(|e| format!("failed to read the k8slabfile: {e}"))?;
     let Some(toml::Value::Table(vars)) = t.get("vars") else {
         return Ok(Vec::new());
     };
@@ -405,7 +417,7 @@ fn differences(here: &[(String, String)], latest: &[(String, String)]) -> Vec<[S
         .into_iter()
         .filter_map(|n| {
             let (a, b) = (value(here, n), value(latest, n));
-            (a != b).then(|| [n, a.unwrap_or("없음"), b.unwrap_or("없음")].map(str::to_string))
+            (a != b).then(|| [n, a.unwrap_or("none"), b.unwrap_or("none")].map(str::to_string))
         })
         .collect()
 }
@@ -417,7 +429,7 @@ fn signature(vars: &[(String, String)]) -> String {
 
 /// 바꿀지 묻기 전에 보여 줄 안내
 fn offer(diffs: &[[String; 3]], backup: &str) -> String {
-    let head = ["값", "이 실습", "최신"].map(str::to_string);
+    let head = ["Name", "This lab", "Latest"].map(str::to_string);
     let rows: Vec<&[String; 3]> = std::iter::once(&head).chain(diffs).collect();
     let w = |i: usize| {
         rows.iter()
@@ -427,7 +439,7 @@ fn offer(diffs: &[[String; 3]], backup: &str) -> String {
     };
     let (a, b) = (w(0), w(1));
     let mut l = vec![
-        "==> 확인된 최신 구성이 이 실습과 다릅니다".to_string(),
+        "==> A newer verified configuration is available".to_string(),
         String::new(),
     ];
     for r in rows {
@@ -439,8 +451,12 @@ fn offer(diffs: &[[String; 3]], backup: &str) -> String {
         ));
     }
     l.push(String::new());
-    l.push("    바꾸면 이 폴더의 파일을 최신 구성으로 바꾸고 워커 수(N)는 그대로 둡니다.".into());
-    l.push(format!("    지금 파일은 .k8slab/{backup}/에 남깁니다."));
+    l.push(
+        "    Rebuilding updates the files in this folder and keeps the worker count (N).".into(),
+    );
+    l.push(format!(
+        "    The current files are kept in .k8slab/{backup}/."
+    ));
     l.join("\n")
 }
 
@@ -448,7 +464,7 @@ fn offer(diffs: &[[String; 3]], backup: &str) -> String {
 fn literal(src: &str, name: &str) -> Result<Option<String>, String> {
     let t: toml::Table = src
         .parse()
-        .map_err(|e| format!("k8slabfile 읽기 실패: {e}"))?;
+        .map_err(|e| format!("failed to read the k8slabfile: {e}"))?;
     Ok(match t.get("vars").and_then(|v| v.get(name)) {
         Some(toml::Value::Integer(i)) => Some(i.to_string()),
         Some(toml::Value::String(s)) => Some(format!(
@@ -502,18 +518,18 @@ fn set_var(src: &str, name: &str, literal: &str) -> String {
 pub fn for_up(place: Place, url: &str, ask: Ask, cwd: &Path) -> Result<PathBuf, String> {
     if let Place::Existing(d) = place {
         let notice = format!(
-            "==> 전에 만든 기본 실습이 있습니다\n\n      {}",
+            "==> Found a default lab created earlier\n\n      {}",
             d.display()
         );
-        return if ask(&notice, "이 실습을 시작하시겠습니까?")? {
+        return if ask(&notice, "Start this lab?")? {
             Ok(d)
         } else {
-            Err("시작하지 않았습니다".into())
+            Err("Did not start the lab.".into())
         };
     }
     let t = template(url);
-    if !ask(&describe(&t, &place), "만들고 시작하시겠습니까?")? {
-        return Err("만들지 않았습니다".into());
+    if !ask(&describe(&t, &place), "Create and start the lab?")? {
+        return Err("Did not create the lab.".into());
     }
     let dir = match place {
         Place::New(d, _) => d,
@@ -534,14 +550,14 @@ pub fn for_init(
     let dir = match &place {
         Place::Existing(d) => {
             return Err(format!(
-                "전에 만든 기본 실습이 있습니다: {}. 다시 만들려면 다른 폴더에서 실행하세요",
+                "A default lab already exists in {}. To create another one, run `k8slab init` in a different folder.",
                 d.display()
             ))
         }
         Place::Here => cwd.to_path_buf(),
         Place::New(d, _) => {
-            if !ask(&describe(&t, &place), "만드시겠습니까?")? {
-                return Err("만들지 않았습니다".into());
+            if !ask(&describe(&t, &place), "Create the lab?")? {
+                return Err("Did not create the lab.".into());
             }
             d.clone()
         }
@@ -663,10 +679,10 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         let asked = asked.into_inner();
         assert_eq!(asked.len(), 1, "같은 구성으로는 1번만 묻는다");
         for s in [
-            "==> 확인된 최신 구성이 이 실습과 다릅니다",
-            "    값   이 실습   최신",
-            "    v    9.8       9.9",
-            "최신 구성으로 바꿔서 다시 만드시겠습니까?",
+            "==> A newer verified configuration is available",
+            "    Name   This lab   Latest",
+            "    v      9.8        9.9",
+            "Rebuild with the latest configuration?",
         ] {
             assert!(asked[0].contains(s), "{s}\n{}", asked[0]);
         }
@@ -756,7 +772,10 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         std::fs::write(d.join(CONFIG), small("9.8", 3)).unwrap();
         assert_eq!(check_latest(&d, &offline, false, &never), Ok(false));
         let e = check_latest(&d, &offline, true, &never).unwrap_err();
-        assert!(e.starts_with("최신 구성을 받지 못했습니다"), "{e}");
+        assert!(
+            e.starts_with("Could not download the latest configuration"),
+            "{e}"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -784,20 +803,23 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         std::fs::create_dir_all(lab.join(".git")).unwrap();
         assert_eq!(place(&lab, None, &[]), Ok(Place::Here));
         let new = |p: &Path, why| Ok(Place::New(p.join(FOLDER), why));
-        assert_eq!(place(&lab, Some(&lab), &[]), new(&lab, "홈 폴더"));
+        assert_eq!(place(&lab, Some(&lab), &[]), new(&lab, "the home folder"));
         assert_eq!(
             place(&lab, None, std::slice::from_ref(&lab)),
-            new(&lab, "임시 폴더")
+            new(&lab, "a temporary folder")
         );
         std::fs::write(lab.join("memo.txt"), "").unwrap();
-        assert_eq!(place(&lab, None, &[]), new(&lab, "다른 파일이 있는 폴더"));
+        assert_eq!(
+            place(&lab, None, &[]),
+            new(&lab, "a folder with other files")
+        );
         // 이름이 있으면 다음 번호, 그 안에 기본 실습이 있으면 그것을 알린다
         std::fs::create_dir(lab.join(FOLDER)).unwrap();
         assert_eq!(
             place(&lab, None, &[]),
             Ok(Place::New(
                 lab.join("k8slab-default-2"),
-                "다른 파일이 있는 폴더"
+                "a folder with other files"
             ))
         );
         std::fs::write(lab.join(FOLDER).join(CONFIG), "").unwrap();
@@ -818,19 +840,19 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
             Ok(false)
         };
         let new = d.join(FOLDER);
-        assert!(for_up(Place::New(new.clone(), "홈 폴더"), &url, &no, &d).is_err());
+        assert!(for_up(Place::New(new.clone(), "the home folder"), &url, &no, &d).is_err());
         assert!(!new.exists());
         for s in [
             "==> 시험 9.9",
             "v = \"9.9\"  # 시험 버전",
-            "VM 1대를 만들고 메모리 4 GB",
+            "The lab creates 1 VM and uses 4 GB of memory",
             "192.168.1.10",
-            "홈 폴더라서 새 폴더",
+            "This is the home folder, so the files go in a new folder",
         ] {
             assert!(shown.borrow().contains(s), "{s}: {}", shown.borrow());
         }
         let yes = |_: &str, _: &str| Ok(true);
-        let got = for_up(Place::New(new.clone(), "홈 폴더"), &url, &yes, &d).unwrap();
+        let got = for_up(Place::New(new.clone(), "the home folder"), &url, &yes, &d).unwrap();
         assert_eq!(got, new);
         assert_eq!(std::fs::read_to_string(new.join("a.sh")).unwrap(), "echo a");
         // 전에 만든 것은 덮어쓰지 않고 그대로 시작한다

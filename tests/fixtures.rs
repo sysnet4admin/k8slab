@@ -34,7 +34,7 @@ fn first_diff(path: &str, a: &Value, b: &Value) -> Option<String> {
         (Value::Array(x), Value::Array(y)) => {
             if x.len() != y.len() {
                 return Some(format!(
-                    "{path}: 길이 k8slab={} oracle={}",
+                    "{path}: length k8slab={} oracle={}",
                     x.len(),
                     y.len()
                 ));
@@ -55,7 +55,7 @@ fn matches_ruby_oracle() {
     let mut files = Vec::new();
     vagrantfiles(&root, &mut files);
     files.sort();
-    assert!(!files.is_empty(), "tests/fixtures에 Vagrantfile이 없다");
+    assert!(!files.is_empty(), "no Vagrantfile in tests/fixtures");
     let mut failures = Vec::new();
     let mut checked = 0;
     for f in &files {
@@ -78,17 +78,19 @@ fn matches_ruby_oracle() {
             let crlf = format!("\u{feff}{}", src.replace('\n', "\r\n"));
             match k8slab::vagrantfile::plan(&crlf, arch) {
                 Ok(got) if got == expected => {}
-                Ok(_) => failures.push(format!("[{arch}] {rel}: CRLF로 읽으면 결과가 다르다")),
-                Err(e) => failures.push(format!("[{arch}] {rel}: CRLF로 읽기 실패: {e}")),
+                Ok(_) => failures.push(format!(
+                    "[{arch}] {rel}: result differs when read with CRLF"
+                )),
+                Err(e) => failures.push(format!("[{arch}] {rel}: failed to read with CRLF: {e}")),
             }
         }
     }
     if !failures.is_empty() {
         panic!(
-            "{}/{checked}건이 다르다\n{}",
+            "{}/{checked} cases differ\n{}",
             failures.len(),
             failures.join("\n")
         );
     }
-    eprintln!("{checked}건 모두 같다");
+    eprintln!("all {checked} cases match");
 }

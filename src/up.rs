@@ -73,15 +73,15 @@ const SSH_LIMIT: Duration = Duration::from_secs(300);
 
 /// Windows 하이퍼바이저가 켜져 있을 때 알리는 문구. 이때 VirtualBox 7.2와 Windows 10에서 CPU가 여러 개인 Ubuntu box의
 /// 부팅이 initramfs에서 멈추는 것을 확인했다(베이그런트도 같다). k8slab은 CPU 1개로 부팅한 뒤 늘린다([`hot_add_cpus`])
-pub const HYPERVISOR_HINT: &str = "Windows 하이퍼바이저(Hyper-V, 가상 머신 플랫폼, WSL2 등)가 켜져 있어 VirtualBox가 Hyper-V를 거쳐 VM을 실행합니다. 이때는 VM이 느리고 부팅이 멈출 수 있어 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘립니다. 그래도 부팅되지 않으면 'Windows 기능 켜기/끄기'에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼을 끄고 PC를 다시 시작하세요";
+pub const HYPERVISOR_HINT: &str = "The Windows hypervisor (Hyper-V, Virtual Machine Platform, WSL2, and others) is on, so VirtualBox runs VMs through Hyper-V. VMs are slower then and may hang while booting, so k8slab boots VMs that have more than 1 CPU with 1 CPU and adds the rest afterwards. If a VM still does not boot, run `optionalfeatures` to open Windows Features, turn off Hyper-V, Virtual Machine Platform, and Windows Hypervisor Platform, and restart the PC.";
 
 /// Windows 하이퍼바이저를 켜는 설정. PowerShell 출력의 이름과 보여 줄 이름이다. 권장 값은 모두 꺼짐이다
 pub const HOST_SETTINGS: [(&str, &str); 6] = [
     ("Microsoft-Hyper-V-All", "Hyper-V"),
-    ("VirtualMachinePlatform", "가상 머신 플랫폼"),
-    ("HypervisorPlatform", "Windows 하이퍼바이저 플랫폼"),
-    ("Containers-DisposableClientVM", "Windows 샌드박스"),
-    ("HypervisorEnforcedCodeIntegrity", "메모리 무결성"),
+    ("VirtualMachinePlatform", "Virtual Machine Platform"),
+    ("HypervisorPlatform", "Windows Hypervisor Platform"),
+    ("Containers-DisposableClientVM", "Windows Sandbox"),
+    ("HypervisorEnforcedCodeIntegrity", "Memory integrity"),
     ("CredentialGuard", "Credential Guard"),
 ];
 
@@ -107,48 +107,51 @@ pub fn parse_host_settings(out: &str) -> Vec<(&'static str, bool)> {
 /// Windows 하이퍼바이저가 켜져 있을 때 보여 줄 안내. 설정마다 지금 값과 권장 값을 표로 보여 주고, 그대로 진행하면 어떻게 되는지와
 /// 권장 상태로 바꾸는 방법을 절로 나눈다(apt, terraform처럼 질문은 빈 줄 뒤에 따로 묻는다). 줄은 80칸 안으로 둔다
 pub fn hypervisor_notice(settings: &[(&str, bool)]) -> String {
-    let mut l: Vec<String> = vec![
-        "==> 확인: Windows 하이퍼바이저가 켜져 있습니다".into(),
-        String::new(),
-    ];
+    let mut l: Vec<String> = vec!["==> Check: Windows hypervisor is on".into(), String::new()];
     if settings.is_empty() {
-        l.push("    어느 설정이 하이퍼바이저를 켰는지 읽지 못했습니다.".into());
+        l.push("    Could not read which setting turned on the hypervisor.".into());
     } else {
         let w = settings
             .iter()
             .map(|(n, _)| display_width(n))
             .max()
             .unwrap_or(0)
-            .max(display_width("설정"));
-        l.push(format!("    {}  지금    권장", pad("설정", w)));
+            .max(display_width("Setting"));
+        l.push(format!("    {}  Current  Recommended", pad("Setting", w)));
         for (name, on) in settings {
             l.push(format!(
-                "    {}  {}    꺼짐",
+                "    {}  {}  Off",
                 pad(name, w),
-                if *on { "켜짐" } else { "꺼짐" }
+                pad(if *on { "On" } else { "Off" }, display_width("Current"))
             ));
         }
     }
     l.push(String::new());
-    l.push("    그대로 진행하면".into());
-    l.push("      - VM이 느립니다(강의 4노드 약 15~18분, 권장 상태 약 13분).".into());
-    l.push("      - CPU가 2개 이상인 VM은 CPU 1개로 부팅한 뒤 늘립니다.".into());
+    l.push("    If you continue anyway".into());
+    l.push("      - VMs are slower (4-node lecture lab: about 15-18m instead of 13m).".into());
+    l.push("      - VMs with 2 or more CPUs boot with 1 CPU, then k8slab adds the rest.".into());
     l.push(String::new());
-    l.push("    권장 상태로 바꾸려면".into());
+    l.push("    To switch to the recommended settings".into());
     let on = |n: &str| settings.iter().any(|(x, o)| *x == n && *o);
     if !settings.is_empty() && !settings.iter().any(|(_, o)| *o) {
-        l.push("      켜진 설정을 찾지 못했습니다. bcdedit의 hypervisorlaunchtype 같은".into());
-        l.push("      다른 설정이 하이퍼바이저를 켰을 수 있습니다.".into());
+        l.push("      Found no setting that is on. Another setting, such as".into());
+        l.push("      hypervisorlaunchtype in bcdedit, may have turned on the hypervisor.".into());
     } else {
-        l.push("      'Windows 기능 켜기/끄기'에서 켜진 설정을 끄고 PC를 다시 시작하세요.".into());
+        l.push(
+            "      Run `optionalfeatures` to open Windows Features, turn off the settings".into(),
+        );
+        l.push("      that are on, and restart the PC.".into());
     }
-    if on("메모리 무결성") {
-        l.push("      메모리 무결성은 'Windows 보안 > 장치 보안 > 코어 격리'에서 끕니다.".into());
+    if on("Memory integrity") {
+        l.push(
+            "      To turn off Memory integrity, run `start windowsdefender://coreisolation`."
+                .into(),
+        );
     }
     if on("Credential Guard") {
-        l.push("      Credential Guard는 그룹 정책이나 레지스트리로 끕니다.".into());
+        l.push("      Turn off Credential Guard with Group Policy or the registry.".into());
     }
-    l.push("      WSL2나 Docker Desktop을 쓰면 가상 머신 플랫폼은 끌 수 없습니다.".into());
+    l.push("      If you use WSL2 or Docker Desktop, keep Virtual Machine Platform on.".into());
     l.join("\n")
 }
 
@@ -157,10 +160,16 @@ fn confirm_hypervisor<R: Runner>(env: &Env<R>) -> Result<(), String> {
     if (env.ask_continue)(&hypervisor_notice(&(env.host_settings)())) {
         Ok(())
     } else {
-        Err(
-            "진행하지 않았습니다. 설정을 바꾸고 PC를 다시 시작한 뒤 `k8slab up`을 실행하세요"
-                .into(),
-        )
+        Err("Canceled. Change the settings, restart the PC, and run `k8slab up` again.".into())
+    }
+}
+
+/// `1 node`, `2 nodes`
+fn node_count(n: usize) -> String {
+    if n == 1 {
+        "1 node".into()
+    } else {
+        format!("{n} nodes")
     }
 }
 
@@ -172,7 +181,7 @@ pub fn has_lab(dir: &Path) -> bool {
 /// 폴더의 설정을 읽는다. k8slabfile이 있으면 그것을, 없으면 Vagrantfile을 읽는다
 pub fn load_lab(dir: &Path) -> Result<Lab, String> {
     let read = |p: &Path| {
-        std::fs::read_to_string(p).map_err(|e| format!("{} 읽기 실패: {e}", p.display()))
+        std::fs::read_to_string(p).map_err(|e| format!("failed to read {}: {e}", p.display()))
     };
     let k = dir.join("k8slabfile");
     if k.is_file() {
@@ -185,7 +194,7 @@ pub fn load_lab(dir: &Path) -> Result<Lab, String> {
             .map_err(|e| format!("{}: {e}", v.display()));
     }
     Err(format!(
-        "{}에 k8slabfile도 Vagrantfile도 없습니다. 실습 폴더에서 실행하세요",
+        "No k8slabfile or Vagrantfile in {}. Run this command in a lab folder.",
         dir.display()
     ))
 }
@@ -214,7 +223,7 @@ pub fn choose_port(
         .find(|p| !in_use(*p))
         .map(|p| (p, true))
         .ok_or_else(|| {
-            format!("SSH 포트 {first}번을 사용할 수 없고 2200~2250번에도 빈 포트가 없습니다")
+            format!("SSH port {first} is in use, and no port from 2200 to 2250 is free.")
         })
 }
 
@@ -272,10 +281,10 @@ fn ensure_networks<R: Runner>(
             .find(|b| b.up && network(b.ip, b.mask) == lab_net)
         {
             return Err(format!(
-                "{}.0/24 대역을 호스트의 네트워크({}, {})가 사용하고 있습니다. 호스트 전용 네트워크와 대역이 겹치면 VM에 접속할 수 없습니다",
-                subnet_text(s),
-                b.name,
-                b.ip
+                "A host network ({name}, {ip}) already uses {subnet}.0/24. If it overlaps with the host-only network, you cannot reach the VMs.",
+                subnet = subnet_text(s),
+                name = b.name,
+                ip = b.ip
             ));
         }
         let mask24 = Ipv4Addr::new(255, 255, 255, 0);
@@ -296,7 +305,7 @@ fn ensure_networks<R: Runner>(
                 .create_host_only_if(Ipv4Addr::new(s[0], s[1], s[2], 1))?
         };
         env.ui.note(&format!(
-            "==> 호스트 전용 네트워크를 만들었습니다: {name} ({}.0/24)",
+            "==> Created host-only network {name} ({}.0/24)",
             subnet_text(s)
         ));
         out.insert(s, name);
@@ -309,7 +318,7 @@ fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String,
     let short = lab.box_name.rsplit('/').next().unwrap_or(&lab.box_name);
     let name = format!("{short}-{}-{}-base(k8slab)", b.version, b.arch);
     if env.vbox.info(&name)?.is_none() {
-        env.ui.info(&format!("기본 VM 가져오기: {name}"));
+        env.ui.info(&format!("Importing base VM {name}"));
         env.vbox
             .import(&b.ovf().to_string_lossy(), &name, "/k8slab-base")?;
     }
@@ -361,7 +370,7 @@ pub fn select<'a>(lab: &'a Lab, names: &[String]) -> Result<Vec<&'a Node>, Strin
         .map(|n| {
             lab.nodes.iter().find(|x| &x.name == n).ok_or_else(|| {
                 let all: Vec<_> = lab.nodes.iter().map(|x| x.name.as_str()).collect();
-                format!("없는 노드: {n}(있는 노드: {})", all.join(", "))
+                format!("No such node: {n} (nodes: {})", all.join(", "))
             })
         })
         .collect()
@@ -415,9 +424,9 @@ fn plan(
         steps.push(Step {
             node: String::new(),
             label: if cached {
-                "기본 VM 준비".into()
+                "Prepare base VM".into()
             } else {
-                "box 받기, 기본 VM 준비".into()
+                "Download box and prepare base VM".into()
             },
             key: progress::key("", if cached { "base" } else { "base-download" }),
             expect: if cached { secs(BASE_SECS) } else { None },
@@ -427,11 +436,11 @@ fn plan(
     for (node, _, info) in found {
         let vm = info.as_ref().map(|i| &i.state);
         let (label, what, expect) = match vm {
-            None => ("VM 만들기, 부팅", "boot", NEW_VM_SECS),
+            None => ("Create and boot VM", "boot", NEW_VM_SECS),
             Some(VmState::Running) => ("", "", 0),
-            Some(VmState::Saved) => ("저장된 상태에서 시작", "start", START_SECS),
-            Some(VmState::Paused) => ("일시 정지 풀기", "resume", 1),
-            _ => ("부팅", "start", START_SECS),
+            Some(VmState::Saved) => ("Start from saved state", "start", START_SECS),
+            Some(VmState::Paused) => ("Resume VM", "resume", 1),
+            _ => ("Boot VM", "start", START_SECS),
         };
         let boot = (!label.is_empty()).then(|| {
             steps.push(Step {
@@ -474,7 +483,7 @@ fn provisions(node: &Node, state: &State, opts: &Options, vm: Option<&VmState>) 
 fn provision_name(p: &lab::Provision) -> String {
     match p {
         lab::Provision::Script { path, .. } => path.clone(),
-        lab::Provision::Inline { .. } => "inline 스크립트".into(),
+        lab::Provision::Inline { .. } => "inline script".into(),
         lab::Provision::Copy { source, to } => format!("{source} => {to}"),
     }
 }
@@ -487,7 +496,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
     let (major, minor) = env.vbox.version()?;
     if (major, minor) < (7, 1) {
         return Err(format!(
-            "VirtualBox {major}.{minor}은 지원하지 않습니다. 7.1 이상을 설치하세요"
+            "VirtualBox {major}.{minor} is not supported. Install VirtualBox 7.1 or later."
         ));
     }
 
@@ -535,8 +544,8 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
     let busy = !steps.is_empty();
     if busy {
         let title = match &lab.title.0 {
-            Some(t) => format!("{t}, 노드 {}대", found.len()),
-            None => format!("노드 {}대", found.len()),
+            Some(t) => format!("{t}, {}", node_count(found.len())),
+            None => node_count(found.len()),
         };
         env.ui.plan(dir, &title, steps);
     }
@@ -548,7 +557,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
             None => boxes::fetch(
                 env.box_roots
                     .first()
-                    .ok_or("box를 둘 곳이 없습니다(홈 폴더를 찾지 못했습니다)")?,
+                    .ok_or("Could not find the home folder to store the box in.")?,
                 &lab.box_name,
                 lab.box_url.as_deref(),
                 lab.box_version.as_deref(),
@@ -585,7 +594,9 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         let info = match info {
             Some(i) => i,
             None => {
-                let (base_vm, b) = base.as_ref().expect("만들 노드가 있으면 준비했습니다");
+                let (base_vm, b) = base
+                    .as_ref()
+                    .expect("the base VM is ready when there are nodes to create");
                 create(env, dir, &mut state, node, &vm_name, base_vm, b)?
             }
         };
@@ -604,7 +615,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         let (port, configure) = match info.state {
             VmState::Running => {
                 env.ui
-                    .note(&format!("==> {}: 이미 실행 중입니다", node.name));
+                    .note(&format!("==> {}: VM is already running", node.name));
                 let port = ssh_port_of(&info);
                 if let (true, Some(p)) = (provision_now, port) {
                     wait(env, &info.uuid, p)?;
@@ -616,11 +627,11 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 let port = ssh_port_of(&info);
                 if let Some(p) = port.filter(|p| in_use(*p)) {
                     return Err(format!(
-                        "{}: 저장된 상태의 VM이 사용할 SSH 포트 {p}번을 다른 프로그램이 사용하고 있습니다",
+                        "{}: Another program is using SSH port {p}, which the VM in saved state needs.",
                         node.name
                     ));
                 }
-                env.ui.info("저장된 상태에서 다시 시작합니다");
+                env.ui.info("Resuming from saved state");
                 env.vbox.start(&info.uuid)?;
                 if let Some(p) = port {
                     taken.insert(p);
@@ -629,7 +640,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 (port, false)
             }
             VmState::Paused => {
-                env.ui.info("일시 정지를 풉니다");
+                env.ui.info("Resuming paused VM");
                 env.vbox.resume(&info.uuid)?;
                 (None, false)
             }
@@ -642,8 +653,12 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         let configure = configure && (node.hostname.is_some() || node.ip.is_some());
         let mut remote = None;
         if configure || provision_now {
-            let port =
-                port.ok_or_else(|| format!("{}: VM에 SSH 포트 규칙(ssh)이 없습니다", node.name))?;
+            let port = port.ok_or_else(|| {
+                format!(
+                    "{}: The VM has no SSH port forwarding rule (ssh).",
+                    node.name
+                )
+            })?;
             let mut r = (env.connect)(port)?;
             if configure {
                 configure_guest(env, &mut *r, node)?;
@@ -658,7 +673,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         }
         if opts.no_provision && provision == Provision::None {
             env.ui.note(&format!(
-                "==> {}: --no-provision이라 프로비저닝하지 않습니다",
+                "==> {}: Skipping provisioning (--no-provision)",
                 node.name
             ));
         }
@@ -673,9 +688,8 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         }
     }
     if busy {
-        let ssh = first.map(|n| format!("접속: k8slab ssh {n}"));
-        env.ui
-            .finish(&format!("노드 {count}대"), &Vec::from_iter(ssh));
+        let ssh = first.map(|n| format!("Connect: k8slab ssh {n}"));
+        env.ui.finish(&node_count(count), &Vec::from_iter(ssh));
     }
     if !hot_added.is_empty() {
         env.ui.note(&reboot_notice(&hot_added));
@@ -690,14 +704,14 @@ fn reboot_notice(nodes: &[&str]) -> String {
     let names = nodes.join(" ");
     [
         String::new(),
-        "==> 알아 둘 점".into(),
+        "==> Note".into(),
         String::new(),
         format!(
-            "    하이퍼바이저가 켜져 있어 {}의 CPU를 부팅한 뒤에 늘렸습니다.",
+            "    The hypervisor is on, so k8slab added CPUs to {} after booting.",
             nodes.join(", ")
         ),
-        "    이 VM 안에서 reboot하면 다시 부팅하다 멈추거나 VM이 꺼질 수 있습니다.".into(),
-        "    VM을 다시 시작하려면 reboot 대신 아래를 실행하세요.".into(),
+        "    If you run reboot inside the VM, it may hang while booting or power off.".into(),
+        "    To restart the VM, run these commands instead of reboot.".into(),
         String::new(),
         format!("      k8slab halt {names}"),
         format!("      k8slab up {names}"),
@@ -711,21 +725,21 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
     for node in nodes {
         for p in &node.provision {
             let (what, path) = match p {
-                lab::Provision::Script { path, .. } => ("스크립트", path),
-                lab::Provision::Copy { source, .. } => ("복사할 파일", source),
+                lab::Provision::Script { path, .. } => ("script", path),
+                lab::Provision::Copy { source, .. } => ("file to copy", source),
                 lab::Provision::Inline { .. } => continue,
             };
             let full = dir.join(path);
             if full.is_dir() {
                 return Err(format!(
-                    "{}: {what}가 폴더입니다(폴더 복사는 지원하지 않습니다): {}",
+                    "{}: The {what} is a folder (copying folders is not supported): {}",
                     node.name,
                     full.display()
                 ));
             }
             if !full.is_file() {
                 return Err(format!(
-                    "{}: {what}가 없습니다: {}",
+                    "{}: The {what} does not exist: {}",
                     node.name,
                     full.display()
                 ));
@@ -740,11 +754,11 @@ fn check_sources(dir: &Path, nodes: &[&Node]) -> Result<(), String> {
 fn configure_guest<R: Runner>(env: &Env<R>, r: &mut dyn Remote, node: &Node) -> Result<(), String> {
     if let Some(h) = &node.hostname {
         if guest::change_host_name(r, h)? {
-            env.ui.info(&format!("호스트 이름을 {h}(으)로 바꿨습니다"));
+            env.ui.info(&format!("Changed hostname to {h}"));
         }
     }
     if let Some(ip) = node.ip {
-        env.ui.info(&format!("고정 IP 설정(eth1 {ip}/24)"));
+        env.ui.info(&format!("Setting static IP (eth1 {ip}/24)"));
         guest::configure_network(r, ip, (env.now)())?;
     }
     Ok(())
@@ -769,7 +783,7 @@ fn run_provision(
     set(state, Provision::Started)?;
     let read = |p: &str| {
         let path = dir.join(p);
-        std::fs::read(&path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))
+        std::fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))
     };
     for (p, step) in node.provision.iter().zip(steps) {
         ui.start(*step);
@@ -788,12 +802,12 @@ fn run_provision(
                     &Default::default(),
                     &mut |s, d| printer.feed(s, d),
                 )?;
-                ("inline 스크립트".to_string(), code)
+                ("inline script".to_string(), code)
             }
             lab::Provision::Copy { source, to } => {
                 let path = dir.join(source);
                 let meta = std::fs::metadata(&path)
-                    .map_err(|e| format!("{} 읽기 실패: {e}", path.display()))?;
+                    .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
                 guest::copy(r, &read(source)?, guest::local_mode(&meta), source, to)?;
                 (source.clone(), 0)
             }
@@ -802,8 +816,8 @@ fn run_provision(
         drop(printer);
         if code != 0 {
             return Err(format!(
-                "{}: 프로비저닝({what})이 종료 코드 {code}로 실패했습니다. \
-                 베이그런트처럼 다음 up에서도 다시 하지 않습니다. 다시 하려면 k8slab destroy로 VM을 지우고 k8slab up을 실행하세요",
+                "{}: Provisioning ({what}) failed with exit code {code}. \
+                 Like Vagrant, the next `k8slab up` does not run it again. To retry, run `k8slab destroy` to delete the VM, then run `k8slab up`.",
                 node.name
             ));
         }
@@ -826,7 +840,7 @@ fn find_vm<R: Runner>(
                 return Ok(Some(info));
             }
             env.ui.note(&format!(
-                "==> {}: 기록된 VM이 없어(밖에서 지움) 새로 만듭니다",
+                "==> {}: Recorded VM no longer exists (deleted outside k8slab), creating it again",
                 node.name
             ));
         } else if let Some(info) = env.vbox.info(&s.vm)? {
@@ -846,8 +860,8 @@ fn find_vm<R: Runner>(
     }
     if env.vbox.info(vm_name)?.is_some() {
         return Err(format!(
-            "VirtualBox에 같은 이름의 VM이 이미 있습니다: {vm_name}. 다른 실습 폴더나 베이그런트가 만든 VM입니다. \
-             베이그런트가 만들었으면 그 폴더에서 vagrant destroy로 지운 뒤 다시 실행하세요"
+            "VirtualBox already has a VM named {vm_name}. Another lab folder or Vagrant created it. \
+             If Vagrant created it, run `vagrant destroy` in that folder, then try again."
         ));
     }
     Ok(None)
@@ -863,7 +877,8 @@ fn create<R: Runner>(
     base: &str,
     b: &BoxDir,
 ) -> Result<VmInfo, String> {
-    env.ui.info(&format!("VM 만들기(연결 복제): {vm_name}"));
+    env.ui
+        .info(&format!("Creating VM {vm_name} (linked clone)"));
     // UUID를 정해 복제 직전에 기록하고 그 UUID로 복제한다. 복제 뒤 중단돼도 다음 실행에서 이 VM을 찾는다. 다른 폴더가
     // 같은 이름으로 만든 VM은 UUID가 달라 건드리지 않는다
     let uuid = (env.new_uuid)(vm_name);
@@ -885,7 +900,7 @@ fn create<R: Runner>(
     let info = env
         .vbox
         .info(&uuid)?
-        .ok_or_else(|| format!("만든 VM을 찾지 못했습니다: {vm_name}"))?;
+        .ok_or_else(|| format!("Could not find the VM just created: {vm_name}"))?;
     if let Some(mac) = &b.base_mac {
         env.vbox
             .modify(&info.uuid, &["--macaddress1".into(), mac.clone()])?;
@@ -916,15 +931,15 @@ pub fn wait<R: Runner>(env: &Env<R>, uuid: &str, port: u16) -> Result<(), String
             )
         }
         Ok(None) => {
-            *seen.borrow_mut() = "VM 없음".into();
+            *seen.borrow_mut() = "not created".into();
             false
         }
         Err(_) => true,
     };
     (env.wait_ssh)(port, SSH_LIMIT, &alive).map_err(|e| {
         let e = match seen.borrow().as_str() {
-            s @ ("poweroff" | "aborted" | "saved" | "gurumeditation" | "VM 없음") => {
-                format!("{e}(VM 상태: {s})")
+            s @ ("poweroff" | "aborted" | "saved" | "gurumeditation" | "not created") => {
+                format!("{e} (VM state: {s})")
             }
             _ => e,
         };
@@ -982,9 +997,9 @@ fn boot<R: Runner>(
     let (port, changed) = choose_port(node.ssh_port, in_use)?;
     if changed {
         env.ui.note(&format!(
-            "알림: {}의 SSH 포트 {}번을 다른 프로그램이 사용하고 있어 {port}번으로 바꿨습니다",
-            node.name,
-            node.ssh_port.unwrap_or(2222)
+            "Note: Another program is using SSH port {old} for {node}, so k8slab uses {port} instead.",
+            old = node.ssh_port.unwrap_or(2222),
+            node = node.name
         ));
     }
     // 포트를 지정하지 않은 노드는 베이그런트처럼 127.0.0.1에만 연다
@@ -999,16 +1014,16 @@ fn boot<R: Runner>(
     )?;
     if one_cpu_boot {
         env.ui.info(&format!(
-            "부팅(SSH 127.0.0.1:{port}, CPU 1개로 부팅한 뒤 {cpus}개로 늘립니다)"
+            "Booting (SSH 127.0.0.1:{port}, with 1 CPU, then adding CPUs up to {cpus})"
         ));
     } else {
-        env.ui.info(&format!("부팅(SSH 127.0.0.1:{port})"));
+        env.ui.info(&format!("Booting (SSH 127.0.0.1:{port})"));
     }
     env.vbox.start(&info.uuid)?;
     wait(env, &info.uuid, port)?;
     if one_cpu_boot {
         hot_add_cpus(env, &info.uuid, port, cpus)
-            .map_err(|e| format!("{}: CPU를 {cpus}개로 늘리지 못했습니다: {e}", node.name))?;
+            .map_err(|e| format!("{}: Could not add CPUs up to {cpus}: {e}", node.name))?;
     }
     Ok(port)
 }
@@ -1115,22 +1130,22 @@ provision = [{ script = "a.sh" }]
         assert_eq!(
             steps,
             [
-                "plan 시험 실습, 노드 2대",
-                "> : 기본 VM 준비",
-                "< : 기본 VM 준비",
-                "> cp: VM 만들기, 부팅",
-                "< cp: VM 만들기, 부팅",
+                "plan 시험 실습, 2 nodes",
+                "> : Prepare base VM",
+                "< : Prepare base VM",
+                "> cp: Create and boot VM",
+                "< cp: Create and boot VM",
                 "> cp: 준비",
                 "< cp: 준비",
                 "> cp: b.sh",
                 "< cp: b.sh",
                 "   들어가 볼 수 있습니다",
                 "     k8slab ssh cp",
-                "> w1: VM 만들기, 부팅",
-                "< w1: VM 만들기, 부팅",
+                "> w1: Create and boot VM",
+                "< w1: Create and boot VM",
                 "> w1: a.sh",
                 "< w1: a.sh",
-                "finish 노드 2대 접속: k8slab ssh cp",
+                "finish 2 nodes Connect: k8slab ssh cp",
             ]
         );
         drop(p);
@@ -1143,7 +1158,10 @@ provision = [{ script = "a.sh" }]
                 .any(|l| l.starts_with("plan") || l.starts_with("finish")),
             "{p:?}"
         );
-        assert!(p.iter().any(|l| l == "==> cp: 이미 실행 중입니다"), "{p:?}");
+        assert!(
+            p.iter().any(|l| l == "==> cp: VM is already running"),
+            "{p:?}"
+        );
     }
 
     #[test]
@@ -1155,7 +1173,7 @@ provision = [{ script = "a.sh" }]
         let (e, _) = env_with(&fake, roots, &[], true, &log);
         let lab = lab::parse(PROV_LAB).unwrap();
         let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
-        assert!(err.contains("a.sh") && err.contains("종료 코드 2"), "{err}");
+        assert!(err.contains("a.sh") && err.contains("exit code 2"), "{err}");
         assert_eq!(provision_of(&dir, "cp"), Provision::Started);
         // 워커로 넘어가지 않는다
         assert!(!fake.has("--name w1(prov)"));
@@ -1231,7 +1249,7 @@ provision = [{ script = "a.sh" }]
             &Options::default(),
         )
         .unwrap_err();
-        assert!(err.contains("폴더"), "{err}");
+        assert!(err.contains("folder"), "{err}");
     }
 
     #[test]
@@ -1401,7 +1419,7 @@ provision = [{ script = "a.sh" }]
             if alive() {
                 Ok(())
             } else {
-                Err("꺼짐".into())
+                Err("stopped".into())
             }
         });
         fake.not_ready.set(1);
@@ -1409,7 +1427,7 @@ provision = [{ script = "a.sh" }]
         fake.set_state("cp-k8s(lab)", "aborted");
         assert_eq!(
             wait(&e, "uuid-cp-k8s(lab)", 60010).unwrap_err(),
-            "꺼짐(VM 상태: aborted)"
+            "stopped (VM state: aborted)"
         );
     }
 
@@ -1418,13 +1436,18 @@ provision = [{ script = "a.sh" }]
         let (roots, dir) = setup("hyperv");
         let fake = Fake::default();
         let (mut e, _) = env(&fake, roots, &[], false);
-        e.wait_ssh = Box::new(|_, _, _| Err("300초가 지나도 SSH로 로그인되지 않습니다".into()));
+        e.wait_ssh = Box::new(|_, _, _| {
+            Err(
+                "Could not log in over SSH (127.0.0.1:60010) within 5m: connection timed out"
+                    .into(),
+            )
+        });
         let lab = lab::parse(LAB).unwrap();
         let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
         assert!(!err.contains(HYPERVISOR_HINT));
         e.hypervisor = true;
         let err = up(&e, &dir, &lab, &only("cp-k8s")).unwrap_err();
-        assert!(err.starts_with("300초가 지나도") && err.ends_with(HYPERVISOR_HINT));
+        assert!(err.starts_with("Could not log in") && err.ends_with(HYPERVISOR_HINT));
     }
 
     #[test]
@@ -1446,18 +1469,20 @@ provision = [{ script = "a.sh" }]
         });
         let lab = lab::parse(LAB).unwrap();
         let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
-        assert!(err.starts_with("진행하지 않았습니다"), "{err}");
+        assert!(err.starts_with("Canceled"), "{err}");
         let text = shown.borrow().clone();
         // HOST_SETTINGS 순서로, 없는 설정(Hyper-V 등)은 빼고 표로 맞춰 보여 준다
         assert!(text.contains(
-            "    설정                         지금    권장\n    가상 머신 플랫폼             켜짐    꺼짐\n    Windows 하이퍼바이저 플랫폼  꺼짐    꺼짐\n    Credential Guard             꺼짐    꺼짐\n"
+            "    Setting                      Current  Recommended\n    Virtual Machine Platform     On       Off\n    Windows Hypervisor Platform  Off      Off\n    Credential Guard             Off      Off\n"
         ), "{text}");
-        assert!(!text.contains("Hyper-V ") && !text.contains("찾지 못했습니다"));
+        assert!(!text.contains("Hyper-V ") && !text.contains("Found no setting"));
         // 묻기 전에는 네트워크, box, VM을 건드리지 않는다
         assert!(!fake.has("hostonlyif") && !fake.has("import") && !fake.has("clonevm"));
 
         // 켜진 설정을 찾지 못하면 다른 설정일 수 있다고 알린다
-        assert!(hypervisor_notice(&[("가상 머신 플랫폼", false)]).contains("찾지 못했습니다"));
+        assert!(
+            hypervisor_notice(&[("Virtual Machine Platform", false)]).contains("Found no setting")
+        );
         // 설정을 읽지 못해도 묻고, 진행하면 그대로 부팅한다
         e.host_settings = Box::new(Vec::new);
         let s = shown.clone();
@@ -1466,7 +1491,7 @@ provision = [{ script = "a.sh" }]
             true
         });
         up(&e, &dir, &lab, &only("cp-k8s")).unwrap();
-        assert!(shown.borrow().contains("읽지 못했습니다"));
+        assert!(shown.borrow().contains("Could not read"));
         assert!(fake.has("startvm uuid-cp-k8s(lab) --type headless"));
 
         // 실행 중인 VM만 있으면 묻지 않는다
@@ -1479,7 +1504,7 @@ provision = [{ script = "a.sh" }]
         let all: Vec<(&str, bool)> = HOST_SETTINGS.iter().map(|(_, n)| (*n, true)).collect();
         for text in [
             hypervisor_notice(&all),
-            hypervisor_notice(&[("가상 머신 플랫폼", false)]),
+            hypervisor_notice(&[("Virtual Machine Platform", false)]),
             hypervisor_notice(&[]),
             reboot_notice(&["cp-k8s-1.35.0"]),
         ] {
@@ -1520,7 +1545,7 @@ provision = [{ script = "a.sh" }]
         assert_eq!(guest.count("/sys/devices/system/cpu/cpu$i"), 1);
         assert!(guest.count("\"0-1\"") == 1);
         assert!(reboot_notice(&["cp-k8s"]).ends_with(
-            "VM을 다시 시작하려면 reboot 대신 아래를 실행하세요.\n\n      k8slab halt cp-k8s\n      k8slab up cp-k8s"
+            "To restart the VM, run these commands instead of reboot.\n\n      k8slab halt cp-k8s\n      k8slab up cp-k8s"
         ));
         // CPU 수를 정하지 않은 워커는 그대로 부팅한다
         assert!(!fake.has("modifyvm uuid-w1-k8s(lab) --cpu-hotplug"));

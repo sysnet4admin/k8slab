@@ -25,7 +25,7 @@
   $installDir = if ($env:K8SLAB_INSTALL_DIR) { $env:K8SLAB_INSTALL_DIR } else { Join-Path $HOME '.k8slab\bin' }
 
   if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_IDENTIFIER -match '^ARM') {
-    throw 'k8slab 설치 실패: Windows on ARM은 지원하지 않습니다.'
+    throw 'Failed to install k8slab: Windows on ARM is not supported.'
   }
 
   $base = if ($env:K8SLAB_DOWNLOAD_URL) { $env:K8SLAB_DOWNLOAD_URL }
@@ -37,14 +37,14 @@
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ('k8slab-' + [guid]::NewGuid())
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
-    Write-Host "k8slab($target, $version)을 받습니다."
+    Write-Host "Downloading k8slab ($target, $version)"
     $zip = Join-Path $tmp $file
     $sums = Join-Path $tmp 'SHA256SUMS'
     try {
       Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $zip
       Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums
     } catch {
-      throw "k8slab 설치 실패: 다음 주소에서 받지 못했습니다: $base ($($_.Exception.Message))"
+      throw "Failed to install k8slab: could not download from $base ($($_.Exception.Message))"
     }
 
     # 이름 앞의 *(바이너리 표시)와 ./는 sha256sum이 붙일 수 있는 표기라 떼고 비교한다
@@ -53,8 +53,8 @@
       if ($f.Count -ge 2 -and ($f[1] -replace '^\*', '' -replace '^\./', '') -eq $file) { $f[0] }
     } | Select-Object -First 1
     $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-    if (-not $expected) { throw "k8slab 설치 실패: SHA256SUMS에 $file 항목이 없습니다." }
-    if ($expected -ne $actual) { throw 'k8slab 설치 실패: 받은 파일의 SHA-256이 SHA256SUMS와 다릅니다. 다시 실행해 보세요.' }
+    if (-not $expected) { throw "Failed to install k8slab: SHA256SUMS has no entry for $file." }
+    if ($expected -ne $actual) { throw 'Failed to install k8slab: the SHA-256 of the downloaded file does not match SHA256SUMS. Try again.' }
 
     Expand-Archive -Path $zip -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
@@ -62,15 +62,15 @@
     try {
       Copy-Item -Force (Join-Path $tmp 'k8slab.exe') $exe
     } catch {
-      throw "k8slab 설치 실패: 다음 파일을 바꾸지 못했습니다: $exe. 실행 중인 k8slab을 끝낸 뒤 다시 실행하세요."
+      throw "Failed to install k8slab: could not replace $exe. Quit any running k8slab, then run the install command again."
     }
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
   }
 
   $installed = & $exe --version
-  if ($LASTEXITCODE -ne 0) { throw "k8slab 설치 실패: 설치한 파일이 실행되지 않습니다: $exe" }
-  Write-Host "설치했습니다: $exe ($installed)"
+  if ($LASTEXITCODE -ne 0) { throw "Failed to install k8slab: the installed file does not run: $exe" }
+  Write-Host "Installed $exe ($installed)"
 
   # 사용자 PATH에 없으면 더한다. 레지스트리 값을 펼치지 않은 채로 읽고 저장해서 %USERPROFILE% 같은 기존 항목을 그대로 둔다.
   # 관리자 권한은 필요 없다
@@ -82,7 +82,7 @@
     # 새로 여는 터미널이 바뀐 PATH를 읽도록 환경 변수 변경을 알린다(SetEnvironmentVariable이 알림을 보낸다)
     [Environment]::SetEnvironmentVariable('K8SLAB_PATH_NOTIFY', '1', 'User')
     [Environment]::SetEnvironmentVariable('K8SLAB_PATH_NOTIFY', $null, 'User')
-    Write-Host '사용자 PATH에 더했습니다. 새로 여는 터미널에서도 k8slab을 사용할 수 있습니다.'
+    Write-Host 'Added k8slab to the user PATH. New terminals can run k8slab too.'
   }
   $key.Close()
   if (($env:Path -split ';') -notcontains $installDir) { $env:Path = "$env:Path;$installDir" }

@@ -8,12 +8,13 @@ use std::process::Command;
 
 /// k8slab의 SSH 키
 pub fn key_path() -> Result<PathBuf, String> {
-    let home = boxes::home().ok_or("홈 폴더를 찾지 못했습니다")?;
+    let home = boxes::home().ok_or("Could not find the home folder.")?;
     Ok(home.join(".k8slab").join("ssh").join("id_ed25519"))
 }
 
-const NO_OPENSSH: &str = "OpenSSH 클라이언트(ssh, ssh-keygen)를 찾지 못했습니다. macOS에는 들어 있습니다. Windows는 설정 > 시스템 > \
-                          선택적 기능에서 OpenSSH 클라이언트를 추가합니다";
+const NO_OPENSSH: &str =
+    "Could not find the OpenSSH client (ssh, ssh-keygen). macOS includes it. On Windows, run \
+                          `start ms-settings:optionalfeatures` and add OpenSSH Client.";
 
 /// 키가 없으면 `ssh-keygen`으로 만든다. 공개 키(1줄)를 돌려준다. `ssh-keygen`이 만든 파일은 Windows에서도 OpenSSH가 받는
 /// 권한으로 만들어진다.
@@ -23,14 +24,14 @@ const NO_OPENSSH: &str = "OpenSSH 클라이언트(ssh, ssh-keygen)를 찾지 못
 /// 않는다). macOS와 Linux에서는 베이그런트처럼 접속할 때마다 개인 키 권한을 0600으로 맞춘다(권한이 넓으면 ssh가 키를
 /// 사용하지 않고 비밀번호를 묻는다)
 pub fn ensure_key(key: &Path) -> Result<String, String> {
-    let dir = key.parent().ok_or("키 폴더가 없습니다")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{} 만들기 실패: {e}", dir.display()))?;
+    let dir = key.parent().ok_or("The SSH key path has no folder.")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
     let public = key.with_extension("pub");
     let lock_path = key.with_extension("lock");
     let lock = std::fs::File::create(&lock_path)
-        .map_err(|e| format!("{} 만들기 실패: {e}", lock_path.display()))?;
+        .map_err(|e| format!("failed to create {}: {e}", lock_path.display()))?;
     lock.lock()
-        .map_err(|e| format!("{} 잠그기 실패: {e}", lock_path.display()))?;
+        .map_err(|e| format!("failed to lock {}: {e}", lock_path.display()))?;
     if !(key.is_file() && public.is_file()) {
         let _ = std::fs::remove_file(key);
         let _ = std::fs::remove_file(&public);
@@ -41,11 +42,11 @@ pub fn ensure_key(key: &Path) -> Result<String, String> {
             .output()
             .map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound => NO_OPENSSH.to_string(),
-                _ => format!("ssh-keygen 실행 실패: {e}"),
+                _ => format!("failed to run ssh-keygen: {e}"),
             })?;
         if !out.status.success() {
             return Err(format!(
-                "ssh-keygen이 실패했습니다: {}",
+                "ssh-keygen failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
@@ -54,17 +55,17 @@ pub fn ensure_key(key: &Path) -> Result<String, String> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{} 권한 바꾸기 실패: {e}", key.display()))?;
+            .map_err(|e| format!("failed to set permissions on {}: {e}", key.display()))?;
     }
     std::fs::read_to_string(&public)
         .map(|s| s.trim().to_string())
-        .map_err(|e| format!("{} 읽기 실패: {e}", public.display()))
+        .map_err(|e| format!("failed to read {}: {e}", public.display()))
 }
 
 /// 공개 키를 vagrant 사용자의 `authorized_keys`에 넣는다. 이미 있으면 그대로 둔다
 pub fn install_key(r: &mut dyn Remote, public: &str) -> Result<(), String> {
     if public.contains('\'') || public.contains('\n') {
-        return Err(format!("공개 키 형식이 이상합니다: {public}"));
+        return Err(format!("Unexpected public key format: {public}"));
     }
     let q = format!("'{public}'");
     let cmd = format!(
@@ -75,7 +76,7 @@ pub fn install_key(r: &mut dyn Remote, public: &str) -> Result<(), String> {
     let code = guest::execute(r, false, &cmd, &mut |_, d| out.extend_from_slice(d))?;
     if code != 0 {
         return Err(format!(
-            "VM에 SSH 키를 넣지 못했습니다: {}",
+            "failed to add the SSH key to the VM: {}",
             String::from_utf8_lossy(&out).trim()
         ));
     }
@@ -121,7 +122,7 @@ pub fn run(port: u16, key: &Path, command: Option<&str>) -> Result<i32, String> 
         .status()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => NO_OPENSSH.to_string(),
-            _ => format!("ssh 실행 실패: {e}"),
+            _ => format!("failed to run ssh: {e}"),
         })?;
     // 신호로 끝나면 종료 코드가 없다. ssh 자체의 오류와 같은 255로 둔다
     Ok(status.code().unwrap_or(255))

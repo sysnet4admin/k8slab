@@ -98,7 +98,7 @@ impl Lab {
     /// 실행할 수 있는 모델인지 확인한다. k8slabfile을 읽을 때와 Vagrantfile을 바꿀 때 모두 부른다.
     pub fn validate(&self) -> Result<(), String> {
         if self.nodes.is_empty() {
-            return Err("노드가 없습니다".into());
+            return Err("no nodes".into());
         }
         let lab_strings = [
             ("box", Some(&self.box_name)),
@@ -107,18 +107,18 @@ impl Lab {
         ];
         for (k, v) in lab_strings {
             if v.is_some_and(|v| v.is_empty()) {
-                return Err(format!("[lab]의 {k}: 비어 있습니다"));
+                return Err(format!("[lab] {k}: must not be empty"));
             }
         }
         if self.box_name != BOX {
             return Err(format!(
-                "지원하지 않는 box: {}. {BOX}만 지원합니다",
+                "unsupported box: {} (only {BOX} is supported)",
                 self.box_name
             ));
         }
         if let Some(g) = &self.group {
             if !g.starts_with('/') {
-                return Err(format!("group은 /로 시작해야 합니다: {g:?}"));
+                return Err(format!("group must start with /: {g:?}"));
             }
         }
         let mut names = HashSet::new();
@@ -127,36 +127,36 @@ impl Lab {
         let mut ports = HashSet::new();
         for n in &self.nodes {
             if n.name.is_empty() {
-                return Err("이름이 빈 노드가 있습니다".into());
+                return Err("a node has an empty name".into());
             }
             if !names.insert(&n.name) {
-                return Err(format!("노드 이름이 겹칩니다: {}", n.name));
+                return Err(format!("duplicate node name: {}", n.name));
             }
             if let Some(v) = &n.vm_name {
                 if !vm_names.insert(v) {
-                    return Err(format!("vm_name이 겹칩니다: {v}"));
+                    return Err(format!("duplicate vm_name: {v}"));
                 }
             }
             if let Some(ip) = n.ip {
                 if !ips.insert(ip) {
-                    return Err(format!("ip가 겹칩니다: {ip}"));
+                    return Err(format!("duplicate ip: {ip}"));
                 }
             }
             if let Some(p) = n.ssh_port {
                 if p == 0 {
-                    return Err(format!("{}: ssh_port는 0일 수 없습니다", n.name));
+                    return Err(format!("{}: ssh_port cannot be 0", n.name));
                 }
                 if !ports.insert(p) {
-                    return Err(format!("ssh_port가 겹칩니다: {p}"));
+                    return Err(format!("duplicate ssh_port: {p}"));
                 }
             }
             if n.cpus == Some(0) || n.memory == Some(0) {
-                return Err(format!("{}: cpus와 memory는 0일 수 없습니다", n.name));
+                return Err(format!("{}: cpus and memory cannot be 0", n.name));
             }
             if n.vm_name.as_ref().is_some_and(|v| v.is_empty())
                 || n.hostname.as_ref().is_some_and(|v| v.is_empty())
             {
-                return Err(format!("{}: vm_name과 hostname은 비울 수 없습니다", n.name));
+                return Err(format!("{}: vm_name and hostname cannot be empty", n.name));
             }
             for (i, p) in n.provision.iter().enumerate() {
                 let empty = match p {
@@ -168,7 +168,7 @@ impl Lab {
                 };
                 if empty {
                     return Err(format!(
-                        "{}의 provision {}번째: 경로, 명령, env 이름은 비울 수 없습니다",
+                        "node {}, provision #{}: path, command and env names cannot be empty",
                         n.name,
                         i + 1
                     ));
@@ -208,7 +208,7 @@ pub fn first_diff(a_name: &str, a: &Lab, b_name: &str, b: &Lab) -> Option<String
     let names = |l: &Lab| l.nodes.iter().map(|n| n.name.clone()).collect::<Vec<_>>();
     if names(a) != names(b) {
         return Some(format!(
-            "노드 목록이나 순서: {a_name}={:?}, {b_name}={:?}",
+            "node list or order: {a_name}={:?}, {b_name}={:?}",
             names(a),
             names(b)
         ));
@@ -223,7 +223,7 @@ pub fn first_diff(a_name: &str, a: &Lab, b_name: &str, b: &Lab) -> Option<String
             ("ssh_port", show(&x.ssh_port), show(&y.ssh_port)),
         ];
         for (k, p, q) in fields {
-            if let Some(d) = field(&format!("노드 {}의 {k}", x.name), p, q) {
+            if let Some(d) = field(&format!("node {}, {k}", x.name), p, q) {
                 return Some(d);
             }
         }
@@ -232,26 +232,25 @@ pub fn first_diff(a_name: &str, a: &Lab, b_name: &str, b: &Lab) -> Option<String
             let p = x
                 .provision
                 .get(i)
-                .map_or("없음".into(), k8slabfile::provision_inline);
+                .map_or("none".into(), k8slabfile::provision_inline);
             let q = y
                 .provision
                 .get(i)
-                .map_or("없음".into(), k8slabfile::provision_inline);
-            if let Some(d) = field(&format!("노드 {}의 provision {}번째", x.name, i + 1), p, q)
-            {
+                .map_or("none".into(), k8slabfile::provision_inline);
+            if let Some(d) = field(&format!("node {}, provision #{}", x.name, i + 1), p, q) {
                 return Some(d);
             }
         }
     }
     (a != b).then(|| {
-        format!("{a_name}의 모델과 {b_name}의 모델이 다릅니다(차이 위치를 찾지 못했습니다)")
+        format!("{a_name} and {b_name} give different models (could not find where they differ)")
     })
 }
 
 fn show<T: ToString>(v: &Option<T>) -> String {
-    v.as_ref().map_or("없음".into(), |v| v.to_string())
+    v.as_ref().map_or("none".into(), |v| v.to_string())
 }
 
 fn show_str(v: &Option<String>) -> String {
-    v.as_ref().map_or("없음".into(), |v| format!("{v:?}"))
+    v.as_ref().map_or("none".into(), |v| format!("{v:?}"))
 }

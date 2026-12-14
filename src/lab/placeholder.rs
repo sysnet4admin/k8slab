@@ -31,7 +31,7 @@ pub fn expand(s: &str, scope: &Scope) -> Result<String, String> {
         let after = &rest[open + 1..];
         let close = after
             .find('}')
-            .ok_or_else(|| format!("{s:?}: {{에 맞는 }}가 없습니다"))?;
+            .ok_or_else(|| format!("{s:?}: {{ has no matching }}"))?;
         out.push_str(&one(&after[..close], scope).map_err(|e| format!("{s:?}: {e}"))?);
         rest = &after[close + 1..];
     }
@@ -44,24 +44,24 @@ pub fn expand_int(s: &str, scope: &Scope) -> Result<i64, String> {
     let v = expand(s, scope)?;
     let digits = v.strip_prefix('-').unwrap_or(&v);
     if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("{s:?}를 바꾼 값 {v:?}가 정수가 아닙니다"));
+        return Err(format!("{s:?} expands to {v:?}, which is not an integer"));
     }
     v.parse()
-        .map_err(|_| format!("{s:?}를 바꾼 값 {v:?}가 너무 큽니다"))
+        .map_err(|_| format!("{s:?} expands to {v:?}, which is too large"))
 }
 
 fn one(inner: &str, scope: &Scope) -> Result<String, String> {
     let (name, range) = match inner.split_once('[') {
         None => (inner, None),
         Some((n, r)) => {
-            let r = r.strip_suffix(']').ok_or("[에 맞는 ]가 없습니다")?;
+            let r = r.strip_suffix(']').ok_or("[ has no matching ]")?;
             let (a, b) = r
                 .split_once("..")
-                .ok_or("잘라내기는 [시작..끝] 모양이어야 합니다")?;
+                .ok_or("a slice must look like [start..end]")?;
             let num = |t: &str| {
                 t.trim()
                     .parse::<usize>()
-                    .map_err(|_| format!("잘라내기의 {t:?}가 0 이상의 정수가 아닙니다"))
+                    .map_err(|_| format!("slice bound {t:?} is not an integer of 0 or more"))
             };
             (n, Some((num(a)?, num(b)?)))
         }
@@ -69,27 +69,23 @@ fn one(inner: &str, scope: &Scope) -> Result<String, String> {
     let name = name.trim();
     if name != "i" && !valid_name(name) {
         return Err(format!(
-            "{{{inner}}}는 값 참조가 아닙니다. k8slabfile 문자열에는 {{를 그대로 적을 수 없습니다"
+            "{{{inner}}} is not a placeholder; k8slabfile strings cannot contain a literal {{"
         ));
     }
     let value = if name == "i" {
-        Var::Int(
-            scope
-                .i
-                .ok_or("{i}는 count가 있는 노드에서만 사용할 수 있습니다")?,
-        )
+        Var::Int(scope.i.ok_or("{i} can only be used in a node with count")?)
     } else {
         scope
             .vars
             .get(name)
             .cloned()
-            .ok_or_else(|| format!("[vars]에 없는 이름입니다: {name}"))?
+            .ok_or_else(|| format!("{name} is not defined in [vars]"))?
     };
     match (value, range) {
         (Var::Int(n), None) => Ok(n.to_string()),
         (Var::Str(s), None) => Ok(s),
         (Var::Str(s), Some((a, b))) => slice(&s, a, b),
-        (Var::Int(_), Some(_)) => Err(format!("{name}: 정수라서 잘라낼 수 없습니다")),
+        (Var::Int(_), Some(_)) => Err(format!("{name}: cannot slice an integer")),
     }
 }
 
@@ -97,9 +93,10 @@ fn one(inner: &str, scope: &Scope) -> Result<String, String> {
 pub fn slice(s: &str, a: usize, b: usize) -> Result<String, String> {
     let c: Vec<char> = s.chars().collect();
     if a > c.len() {
+        let n = c.len();
+        let unit = if n == 1 { "character" } else { "characters" };
         return Err(format!(
-            "{s:?}는 {}글자라서 {a}번째부터 자를 수 없습니다",
-            c.len()
+            "cannot slice {s:?} from index {a}: it has {n} {unit}"
         ));
     }
     let end = b.saturating_add(1).min(c.len());
@@ -158,7 +155,7 @@ mod tests {
         let no_i = Scope { vars: &v, i: None };
         assert!(expand("{i}", &no_i).unwrap_err().contains("count"));
         assert!(expand("{M}", &no_i).unwrap_err().contains("M"));
-        assert!(expand("{N[0..1]}", &no_i).unwrap_err().contains("정수"));
+        assert!(expand("{N[0..1]}", &no_i).unwrap_err().contains("integer"));
         assert!(expand("{k8s_V", &no_i).is_err());
         assert!(expand("{k8s_V[0-5]}", &no_i).is_err());
         assert!(expand_int("{k8s_V}", &no_i).is_err());

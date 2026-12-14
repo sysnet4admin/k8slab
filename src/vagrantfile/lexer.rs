@@ -39,7 +39,7 @@ pub struct LexError {
 
 impl fmt::Display for LexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}번째 줄: {}", self.line, self.msg)
+        write!(f, "line {}: {}", self.line, self.msg)
     }
 }
 
@@ -151,7 +151,7 @@ impl Lexer {
                 let mut s = String::new();
                 loop {
                     match self.peek(0) {
-                        None => return Err(self.err("` 문자열이 닫히지 않았습니다")),
+                        None => return Err(self.err("unterminated ` string")),
                         Some('`') => {
                             self.i += 1;
                             break;
@@ -177,7 +177,7 @@ impl Lexer {
                 }
                 Tok::Int(
                     s.parse()
-                        .map_err(|_| self.err(format!("숫자를 읽지 못했습니다: {s}")))?,
+                        .map_err(|_| self.err(format!("invalid number: {s}")))?,
                 )
             } else if ch == ':' && self.peek(1).is_some_and(|c| c.is_alphabetic() || c == '_') {
                 self.i += 1;
@@ -204,7 +204,7 @@ impl Lexer {
                 }
                 Tok::Punct(p)
             } else {
-                return Err(self.err(format!("읽지 못하는 문자: {ch:?}")));
+                return Err(self.err(format!("unexpected character: {ch:?}")));
             };
             out.push(Token {
                 tok,
@@ -214,7 +214,7 @@ impl Lexer {
             space = false;
         }
         if in_interp {
-            return Err(self.err("#{ ... }가 닫히지 않았습니다"));
+            return Err(self.err("unterminated #{ ... }"));
         }
         Ok(out)
     }
@@ -247,7 +247,7 @@ impl Lexer {
         let mut s = String::new();
         loop {
             match self.peek(0) {
-                None => return Err(self.err("' 문자열이 닫히지 않았습니다")),
+                None => return Err(self.err("unterminated ' string")),
                 Some('\'') => {
                     self.i += 1;
                     return Ok(s);
@@ -272,13 +272,15 @@ impl Lexer {
         let mut s = String::new();
         loop {
             match self.peek(0) {
-                None => return Err(self.err("\" 문자열이 닫히지 않았습니다")),
+                None => return Err(self.err("unterminated \" string")),
                 Some('"') => {
                     self.i += 1;
                     break;
                 }
                 Some('\\') => {
-                    let n = self.peek(1).ok_or_else(|| self.err("\\ 뒤가 비었습니다"))?;
+                    let n = self
+                        .peek(1)
+                        .ok_or_else(|| self.err("unexpected end of file after \\"))?;
                     self.i += 2;
                     match n {
                         'n' => s.push('\n'),

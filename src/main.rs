@@ -26,6 +26,9 @@ enum Cmd {
         /// 프로비저닝하지 않습니다
         #[arg(long)]
         no_provision: bool,
+        /// 기본 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다(VM이 없을 때). 워커 수는 그대로 둡니다
+        #[arg(long)]
+        update: bool,
     },
     /// 기본 실습의 k8slabfile과 스크립트를 이 폴더에 만듭니다. VM은 만들지 않습니다
     Init,
@@ -150,15 +153,16 @@ fn cwd() -> Result<PathBuf, String> {
 
 /// `up`. 설정 파일이 없는 폴더에서 이름 없이(또는 `default`로) 실행하면 기본 실습을 만들어 시작한다. 설정 파일이 있으면
 /// `default`도 노드 이름이다(define이 없는 Vagrantfile의 노드)
-fn up_cmd(names: Vec<String>, no_provision: bool) -> Result<(), String> {
+fn up_cmd(names: Vec<String>, no_provision: bool, update: bool) -> Result<(), String> {
     let cwd = cwd()?;
     let default = names.is_empty() || names == ["default"];
     if up::has_lab(&cwd) || !default {
         return with_lab(|e, d, l| {
+            let fresh = latest(e, d, l, update)?;
             up::up(
                 e,
                 d,
-                l,
+                fresh.as_ref().unwrap_or(l),
                 &up::Options {
                     names,
                     no_provision,
@@ -170,13 +174,19 @@ fn up_cmd(names: Vec<String>, no_provision: bool) -> Result<(), String> {
     // VirtualBox가 없으면 파일을 만들기 전에 알린다
     let env = env()?;
     let place = default_lab::place_here(&cwd)?;
+    let existing = matches!(place, default_lab::Place::Existing(_));
     let dir = default_lab::for_up(place, default_lab::URL, &ask_create, &cwd)?;
     println!();
     let r = up::load_lab(&dir).and_then(|lab| {
+        // 방금 만든 실습은 이미 최신 구성이다
+        let fresh = match existing {
+            true => latest(&env, &dir, &lab, update)?,
+            false => None,
+        };
         up::up(
             &env,
             &dir,
-            &lab,
+            fresh.as_ref().unwrap_or(&lab),
             &up::Options {
                 names: Vec::new(),
                 no_provision,
@@ -187,6 +197,38 @@ fn up_cmd(names: Vec<String>, no_provision: bool) -> Result<(), String> {
         println!("\n다음 명령(status, ssh, halt, destroy)은 이 폴더에서 실행하세요.\n  cd {rel}");
     }
     r
+}
+
+/// 기본 실습 폴더에서 VM을 새로 만들기 전에 확인된 최신 구성과 비교한다(`default_lab::check_latest`). VM이 1대라도 있으면
+/// 묻지 않는다. 파일을 바꿨으면 다시 읽은 실습을 돌려준다
+fn latest(
+    env: &up::Env<vbox::VBoxManage>,
+    dir: &Path,
+    lab: &lab::Lab,
+    update: bool,
+) -> Result<Option<lab::Lab>, String> {
+    if lab.group.as_deref() != Some(default_lab::GROUP) {
+        return match update {
+            true => Err("--update는 기본 실습 폴더에서만 사용할 수 있습니다".into()),
+            false => Ok(None),
+        };
+    }
+    let state = k8slab::state::State::load(dir)?;
+    for node in &lab.nodes {
+        if up::existing_vm(env, &state, node)?.is_some() {
+            return match update {
+                true => Err(
+                    "VM이 있어 구성을 바꾸지 않았습니다. k8slab destroy -f를 실행한 뒤 다시 실행하세요".into(),
+                ),
+                false => Ok(None),
+            };
+        }
+    }
+    if default_lab::check_latest(dir, default_lab::URL, update, &ask_once)? {
+        up::load_lab(dir).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 fn init() -> Result<(), String> {
@@ -218,11 +260,27 @@ fn below(dir: &Path, cwd: &Path) -> Option<String> {
 
 /// 기본 실습을 만들지 묻는다. 엉뚱한 폴더에서 실수로 실행해도 만들지 않도록 기본은 아니오다
 fn ask_create(notice: &str, question: &str) -> Result<bool, String> {
-    use std::io::{IsTerminal, Write};
+    use std::io::IsTerminal;
     println!("{notice}\n");
     if !std::io::stdin().is_terminal() {
         return Err("입력이 터미널이 아니라 만들지 않았습니다. 빈 폴더에서 k8slab init을 실행한 뒤 k8slab up을 실행하세요".into());
     }
+    yes(question)
+}
+
+/// 이미 만든 기본 실습을 최신 구성으로 바꿀지 묻는다. 입력이 터미널이 아니면 안내만 보여 준다
+fn ask_once(notice: &str, question: &str) -> Result<Option<bool>, String> {
+    use std::io::IsTerminal;
+    println!("{notice}\n");
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    yes(question).map(Some)
+}
+
+/// `[y/N]`으로 묻는다. 기본은 아니오다
+fn yes(question: &str) -> Result<bool, String> {
+    use std::io::Write;
     print!("{question} [y/N] ");
     let _ = std::io::stdout().flush();
     let mut a = String::new();
@@ -238,7 +296,8 @@ fn main() -> ExitCode {
         Cmd::Up {
             names,
             no_provision,
-        } => done(up_cmd(names, no_provision)),
+            update,
+        } => done(up_cmd(names, no_provision, update)),
         Cmd::Init => done(init()),
         Cmd::Halt { names, force } => {
             done(with_lab(|e, d, l| manage::halt(e, d, l, &names, force)))

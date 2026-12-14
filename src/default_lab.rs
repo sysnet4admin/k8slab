@@ -13,6 +13,12 @@ pub const URL: &str = "https://k8slab.kuberneteslab.dev/labs/default";
 /// 새 폴더를 만들 때의 이름
 pub const FOLDER: &str = "k8slab-default";
 
+/// 기본 실습의 VirtualBox 그룹. k8slabfile의 그룹이 이것이면 기본 실습 폴더로 본다
+pub const GROUP: &str = "/k8slab-default";
+
+/// 최신 구성으로 바꿀지 물은 기록(`.k8slab/` 안). 같은 구성으로는 다시 묻지 않는다
+const OFFERED: &str = "default-offer";
+
 const CONFIG: &str = "k8slabfile";
 
 /// 실행 파일에 넣어 둔 템플릿(릴리스할 때의 것). 받지 못하면 사용한다
@@ -72,19 +78,32 @@ fn builtin() -> Template {
     }
 }
 
-/// k8slabfile을 받고 거기에 적힌 스크립트와 복사할 파일을 받는다
-fn download(url: &str) -> Result<Template, String> {
+/// 템플릿 주소에서 파일 1개를 받는 함수
+type Get = Box<dyn Fn(&str) -> Result<String, String>>;
+
+fn getter(url: &str) -> Result<Get, String> {
     // 받지 못하면 넣어 둔 것이 있으므로 오래 기다리지 않는다
     let agent = boxes::agent(url, Duration::from_secs(5), Duration::from_secs(10))?;
-    let get = |name: &str| -> Result<String, String> {
+    let url = url.to_string();
+    Ok(Box::new(move |name: &str| {
         let u = format!("{url}/{name}");
         agent
             .get(&u)
             .call()
             .and_then(|mut r| r.body_mut().read_to_string())
             .map_err(|e| format!("{u}: {}", boxes::chain(&e)))
-    };
+    }))
+}
+
+/// k8slabfile을 받고 거기에 적힌 스크립트와 복사할 파일을 받는다
+fn download(url: &str) -> Result<Template, String> {
+    let get = getter(url)?;
     let config = get(CONFIG)?;
+    complete(&get, config)
+}
+
+/// 받은 k8slabfile에 적힌 스크립트와 복사할 파일을 받는다
+fn complete(get: &Get, config: String) -> Result<Template, String> {
     let lab = lab::parse(&config)?;
     let mut files = vec![(CONFIG.to_string(), config)];
     for name in sources(&lab)? {
@@ -238,6 +257,247 @@ pub fn describe(t: &Template, place: &Place) -> String {
 /// 안내를 보여 주고 질문의 답이 y인지 돌려준다. 입력이 터미널이 아니면 오류다
 pub type Ask<'a> = &'a dyn Fn(&str, &str) -> Result<bool, String>;
 
+/// 안내를 보여 주고 질문의 답이 y인지 돌려준다. 입력이 터미널이 아니면 안내만 보여 주고 None이다
+pub type AskOnce<'a> = &'a dyn Fn(&str, &str) -> Result<Option<bool>, String>;
+
+/// 이미 만든 기본 실습에서 VM을 새로 만들기 전에 부른다. 확인된 최신 구성(템플릿 주소의 k8slabfile)과 `[vars]`가 다르면
+/// 최신 구성으로 바꿀지 묻는다. 같은 구성으로는 1번만 묻고 답은 `.k8slab/`에 남긴다. `update`이면 묻지 않고 바꾼다. 바꾸면
+/// 지금 파일을 `.k8slab/backup-<시각>/`에 남기고 워커 수(`N`)는 그대로 둔다. 파일을 바꿨으면 true다
+pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result<bool, String> {
+    let path = dir.join(CONFIG);
+    let src =
+        std::fs::read_to_string(&path).map_err(|e| format!("{} 읽기 실패: {e}", path.display()))?;
+    let here = versions(&src)?;
+    // 받지 못하면 묻지 않고 지금 구성으로 만든다. 바꾸라고 했으면 알린다
+    let fetched = getter(url).and_then(|get| {
+        let config = get(CONFIG)?;
+        let latest = versions(&config)?;
+        Ok((get, config, latest))
+    });
+    let (get, config, latest) = match fetched {
+        Ok(f) => f,
+        Err(e) if update => return Err(format!("최신 구성을 받지 못했습니다: {e}")),
+        Err(_) => return Ok(false),
+    };
+    let diffs = differences(&here, &latest);
+    if diffs.is_empty() {
+        if update {
+            println!("이미 확인된 최신 구성입니다.\n");
+        }
+        return Ok(false);
+    }
+    let state = dir.join(".k8slab");
+    let record = state.join(OFFERED);
+    let sign = signature(&latest);
+    let backup = format!("backup-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    if !update {
+        if std::fs::read_to_string(&record).is_ok_and(|s| s == sign) {
+            return Ok(false);
+        }
+        save(&state, &record, &sign)?;
+        let answer = ask(
+            &offer(&diffs, &backup),
+            "최신 구성으로 바꿔서 다시 만드시겠습니까?",
+        )?;
+        if answer != Some(true) {
+            let now = match value(&here, "k8s_minor") {
+                Some(v) => format!("이 구성(Kubernetes {v})으로"),
+                None => "이 구성으로".into(),
+            };
+            let again = if answer.is_some() {
+                " 이 질문은 다시 하지 않습니다."
+            } else {
+                ""
+            };
+            println!("    {now} 만듭니다.{again}");
+            println!("    나중에 바꾸려면 k8slab destroy -f 뒤 k8slab up --update를 실행하세요.\n");
+            return Ok(false);
+        }
+    }
+    let mut t = complete(&get, config)?;
+    // 워커 수는 이 폴더의 값을 그대로 둔다
+    if let Some(n) = literal(&src, "N")? {
+        t.files[0].1 = set_var(&t.files[0].1, "N", &n);
+        lab::parse(&t.files[0].1)?;
+    }
+    let keep = state.join(&backup);
+    std::fs::create_dir_all(&keep).map_err(|e| format!("{} 만들기 실패: {e}", keep.display()))?;
+    for (name, _) in &t.files {
+        let old = dir.join(name);
+        if old.is_file() {
+            std::fs::copy(&old, keep.join(name))
+                .map_err(|e| format!("{} 백업 실패: {e}", old.display()))?;
+        }
+    }
+    for (name, text) in &t.files {
+        let p = dir.join(name);
+        std::fs::write(&p, text).map_err(|e| format!("{} 저장 실패: {e}", p.display()))?;
+    }
+    save(&state, &record, &sign)?;
+    println!("==> 최신 구성으로 바꿨습니다. 지금까지의 파일은 .k8slab/{backup}/에 있습니다.\n");
+    Ok(true)
+}
+
+fn save(state: &Path, record: &Path, sign: &str) -> Result<(), String> {
+    std::fs::create_dir_all(state)
+        .and_then(|_| std::fs::write(record, sign))
+        .map_err(|e| format!("{} 저장 실패: {e}", record.display()))
+}
+
+/// `[vars]`에서 워커 수(`N`)를 뺀 값. 파일에 적힌 순서다
+fn versions(src: &str) -> Result<Vec<(String, String)>, String> {
+    let t: toml::Table = src
+        .parse()
+        .map_err(|e| format!("k8slabfile 읽기 실패: {e}"))?;
+    let Some(toml::Value::Table(vars)) = t.get("vars") else {
+        return Ok(Vec::new());
+    };
+    Ok(var_names(src)
+        .into_iter()
+        .filter(|n| n != "N")
+        .filter_map(|n| {
+            // `[vars]`의 값은 정수와 문자열뿐이다
+            let v = match vars.get(&n)? {
+                toml::Value::String(s) => s.clone(),
+                toml::Value::Integer(i) => i.to_string(),
+                _ => return None,
+            };
+            Some((n, v))
+        })
+        .collect())
+}
+
+/// `[vars]` 절에 적힌 이름(파일 순서)
+fn var_names(src: &str) -> Vec<String> {
+    let mut inside = false;
+    let mut out = Vec::new();
+    for l in src.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            inside = t == "[vars]";
+        } else if inside {
+            if let Some((name, _)) = t.split_once('=') {
+                let name = name.trim();
+                if !name.is_empty() && !name.starts_with('#') {
+                    out.push(name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn value<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    vars.iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// 값이 다른 이름과 (이 실습, 최신). 한쪽에만 있으면 "없음"
+fn differences(here: &[(String, String)], latest: &[(String, String)]) -> Vec<[String; 3]> {
+    let mut names: Vec<&str> = latest.iter().map(|(n, _)| n.as_str()).collect();
+    names.extend(
+        here.iter()
+            .map(|(n, _)| n.as_str())
+            .filter(|n| value(latest, n).is_none()),
+    );
+    names
+        .into_iter()
+        .filter_map(|n| {
+            let (a, b) = (value(here, n), value(latest, n));
+            (a != b).then(|| [n, a.unwrap_or("없음"), b.unwrap_or("없음")].map(str::to_string))
+        })
+        .collect()
+}
+
+/// 같은 구성인지 알아볼 기록
+fn signature(vars: &[(String, String)]) -> String {
+    vars.iter().map(|(n, v)| format!("{n}={v}\n")).collect()
+}
+
+/// 바꿀지 묻기 전에 보여 줄 안내
+fn offer(diffs: &[[String; 3]], backup: &str) -> String {
+    let head = ["값", "이 실습", "최신"].map(str::to_string);
+    let rows: Vec<&[String; 3]> = std::iter::once(&head).chain(diffs).collect();
+    let w = |i: usize| {
+        rows.iter()
+            .map(|r| crate::progress::display_width(&r[i]))
+            .max()
+            .unwrap_or(0)
+    };
+    let (a, b) = (w(0), w(1));
+    let mut l = vec![
+        "==> 확인된 최신 구성이 이 실습과 다릅니다".to_string(),
+        String::new(),
+    ];
+    for r in rows {
+        l.push(format!(
+            "    {}   {}   {}",
+            crate::progress::pad(&r[0], a),
+            crate::progress::pad(&r[1], b),
+            r[2]
+        ));
+    }
+    l.push(String::new());
+    l.push("    바꾸면 이 폴더의 파일을 최신 구성으로 바꾸고 워커 수(N)는 그대로 둡니다.".into());
+    l.push(format!("    지금 파일은 .k8slab/{backup}/에 남깁니다."));
+    l.join("\n")
+}
+
+/// `[vars]`의 값을 파일에 적힌 모양(TOML 값) 그대로
+fn literal(src: &str, name: &str) -> Result<Option<String>, String> {
+    let t: toml::Table = src
+        .parse()
+        .map_err(|e| format!("k8slabfile 읽기 실패: {e}"))?;
+    Ok(match t.get("vars").and_then(|v| v.get(name)) {
+        Some(toml::Value::Integer(i)) => Some(i.to_string()),
+        Some(toml::Value::String(s)) => Some(format!(
+            "\"{}\"",
+            s.replace('\\', "\\\\").replace('"', "\\\"")
+        )),
+        _ => None,
+    })
+}
+
+/// `[vars]`의 값 1개를 바꾼다. 주석은 같은 자리에 둔다
+fn set_var(src: &str, name: &str, literal: &str) -> String {
+    let mut inside = false;
+    let mut out: Vec<String> = Vec::new();
+    for l in src.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            inside = t == "[vars]";
+        }
+        let found = inside
+            .then(|| t.split_once('='))
+            .flatten()
+            .filter(|(n, _)| n.trim() == name);
+        let Some((_, rest)) = found else {
+            out.push(l.to_string());
+            continue;
+        };
+        let indent = &l[..l.len() - l.trim_start().len()];
+        let rest = rest.trim_start();
+        // 값이 따옴표로 시작하지 않을 때만 #을 주석으로 본다(워커 수는 정수다)
+        let (old, comment) = match rest.find('#').filter(|_| !rest.starts_with('"')) {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let line = if comment.is_empty() {
+            format!("{indent}{name} = {literal}")
+        } else {
+            let gap = old.len().saturating_sub(literal.len()).max(1);
+            format!("{indent}{name} = {literal}{}{comment}", " ".repeat(gap))
+        };
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    if src.ends_with('\n') {
+        s.push('\n');
+    }
+    s
+}
+
 /// `up`할 기본 실습을 준비하고 그 폴더를 돌려준다
 pub fn for_up(place: Place, url: &str, ask: Ask, cwd: &Path) -> Result<PathBuf, String> {
     if let Place::Existing(d) = place {
@@ -370,6 +630,151 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
             assert!(e.contains(why), "{e}");
             assert_eq!(t.lab.nodes.len(), 4);
         }
+    }
+
+    /// 템플릿 주소에 둘 것: SMALL에 워커 수를 더한 것
+    fn small(v: &str, n: u32) -> String {
+        SMALL
+            .replace("v = \"9.9\"", &format!("v = \"{v}\""))
+            .replace(
+                "[vars]\n",
+                &format!("[vars]\nN = {n}            # 워커 수\n"),
+            )
+    }
+
+    #[test]
+    fn offers_the_latest_once() {
+        let d = tmp("offer");
+        // 이 폴더: 버전이 낮고 워커 수를 바꿨다
+        std::fs::write(d.join(CONFIG), small("9.8", 5)).unwrap();
+        std::fs::write(d.join("a.sh"), "echo old").unwrap();
+        let url = server(&[
+            (CONFIG, &small("9.9", 3)),
+            ("a.sh", "echo new"),
+            ("b.yaml", "b: 1"),
+        ]);
+        let asked = RefCell::new(Vec::new());
+        let no = |n: &str, q: &str| {
+            asked.borrow_mut().push(format!("{n}\n{q}"));
+            Ok(Some(false))
+        };
+        assert_eq!(check_latest(&d, &url, false, &no), Ok(false));
+        assert_eq!(check_latest(&d, &url, false, &no), Ok(false));
+        let asked = asked.into_inner();
+        assert_eq!(asked.len(), 1, "같은 구성으로는 1번만 묻는다");
+        for s in [
+            "==> 확인된 최신 구성이 이 실습과 다릅니다",
+            "    값   이 실습   최신",
+            "    v    9.8       9.9",
+            "최신 구성으로 바꿔서 다시 만드시겠습니까?",
+        ] {
+            assert!(asked[0].contains(s), "{s}\n{}", asked[0]);
+        }
+        assert!(!asked[0].contains("    N "), "워커 수는 비교하지 않는다");
+        assert_eq!(std::fs::read_to_string(d.join("a.sh")).unwrap(), "echo old");
+
+        // --update: 묻지 않고 바꾸고 워커 수는 그대로 둔다. 지금 파일은 백업한다
+        let never =
+            |_: &str, _: &str| -> Result<Option<bool>, String> { panic!("묻지 않는다") };
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        let now = std::fs::read_to_string(d.join(CONFIG)).unwrap();
+        assert!(now.contains("v = \"9.9\""), "{now}");
+        assert!(now.contains("N = 5            # 워커 수"), "{now}");
+        assert_eq!(std::fs::read_to_string(d.join("a.sh")).unwrap(), "echo new");
+        assert_eq!(std::fs::read_to_string(d.join("b.yaml")).unwrap(), "b: 1");
+        let backups: Vec<_> = std::fs::read_dir(d.join(".k8slab"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(backups[0].join("a.sh")).unwrap(),
+            "echo old"
+        );
+        assert!(std::fs::read_to_string(backups[0].join(CONFIG))
+            .unwrap()
+            .contains("9.8"));
+        assert!(
+            !backups[0].join("b.yaml").exists(),
+            "없던 파일은 백업하지 않는다"
+        );
+        // 같으면 바꾸지 않는다
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(false));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn asks_again_for_a_newer_one_and_stays_quiet_offline() {
+        let d = tmp("offer2");
+        std::fs::write(d.join(CONFIG), small("9.8", 3)).unwrap();
+        let files = |v: &str| {
+            [
+                (CONFIG, small(v, 3)),
+                ("a.sh", "echo a".into()),
+                ("b.yaml", "b".into()),
+            ]
+        };
+        let serve_v = |v: &str| {
+            let f = files(v);
+            server(&f.iter().map(|(n, t)| (*n, t.as_str())).collect::<Vec<_>>())
+        };
+        let count = RefCell::new(0);
+        let no = |_: &str, _: &str| {
+            *count.borrow_mut() += 1;
+            Ok(Some(false))
+        };
+        assert_eq!(check_latest(&d, &serve_v("9.9"), false, &no), Ok(false));
+        // 구성이 다시 올라가면 1번 더 묻는다
+        assert_eq!(check_latest(&d, &serve_v("10.0"), false, &no), Ok(false));
+        assert_eq!(check_latest(&d, &serve_v("10.0"), false, &no), Ok(false));
+        assert_eq!(*count.borrow(), 2);
+        // 입력이 터미널이 아니면 안내만 하고 그대로 만든다(그 뒤로는 알리지 않는다)
+        let tty_less = |_: &str, _: &str| -> Result<Option<bool>, String> {
+            *count.borrow_mut() += 1;
+            Ok(None)
+        };
+        assert_eq!(
+            check_latest(&d, &serve_v("10.1"), false, &tty_less),
+            Ok(false)
+        );
+        assert_eq!(
+            check_latest(&d, &serve_v("10.1"), false, &tty_less),
+            Ok(false)
+        );
+        assert_eq!(*count.borrow(), 3);
+        // y이면 바꾼다
+        let yes = |_: &str, _: &str| Ok(Some(true));
+        assert_eq!(check_latest(&d, &serve_v("10.2"), false, &yes), Ok(true));
+        assert!(std::fs::read_to_string(d.join(CONFIG))
+            .unwrap()
+            .contains("10.2"));
+        // 받지 못하면 묻지 않고 그대로 만든다. --update이면 알린다
+        let offline = server(&[]);
+        let never =
+            |_: &str, _: &str| -> Result<Option<bool>, String> { panic!("묻지 않는다") };
+        std::fs::write(d.join(CONFIG), small("9.8", 3)).unwrap();
+        assert_eq!(check_latest(&d, &offline, false, &never), Ok(false));
+        let e = check_latest(&d, &offline, true, &never).unwrap_err();
+        assert!(e.starts_with("최신 구성을 받지 못했습니다"), "{e}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sets_a_var_and_keeps_the_comment() {
+        let src = "[vars]\nN = 3                  # 워커 수\nk = \"N\"\n\n[lab]\nN = 1\n";
+        assert_eq!(
+            set_var(src, "N", "10"),
+            "[vars]\nN = 10                 # 워커 수\nk = \"N\"\n\n[lab]\nN = 1\n"
+        );
+        assert_eq!(set_var("[vars]\nN=3", "N", "4"), "[vars]\nN = 4");
+        assert_eq!(var_names(src), ["N", "k"]);
+    }
+
+    /// 기본 실습 템플릿은 이 그룹을 사용한다(이 그룹으로 기본 실습 폴더를 알아본다)
+    #[test]
+    fn builtin_uses_the_default_group() {
+        assert_eq!(builtin().lab.group.as_deref(), Some(GROUP));
     }
 
     #[test]

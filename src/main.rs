@@ -8,8 +8,12 @@ use k8slab::{
 
 /// 강의와 책의 실습 폴더를 읽어 VirtualBox에 쿠버네티스 실습 환경을 만듭니다(베이그런트 없이).
 #[derive(Parser)]
-#[command(name = "k8slab", version)]
+#[command(name = "k8slab", version, disable_version_flag = true)]
 struct Cli {
+    // clap의 기본은 -V다. 베이그런트와 같은 -v를 사용한다
+    /// Print version
+    #[arg(short = 'v', long = "version", action = clap::ArgAction::Version)]
+    _version: Option<bool>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -647,9 +651,19 @@ fn read(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::can_bind;
+    use super::{can_bind, Cli};
+    use clap::{error::ErrorKind, CommandFactory, Parser};
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn version_flag_is_lowercase() {
+        Cli::command().debug_assert();
+        let kind = |flag| Cli::try_parse_from(["k8slab", flag]).err().unwrap().kind();
+        assert_eq!(kind("-v"), ErrorKind::DisplayVersion);
+        assert_eq!(kind("--version"), ErrorKind::DisplayVersion);
+        assert_eq!(kind("-V"), ErrorKind::UnknownArgument);
+    }
 
     /// 듣는 쪽이 먼저 닫아 그 포트에 TIME_WAIT를 남긴다(VM이 꺼질 때 VirtualBox NAT 쪽과 같다)
     fn port_in_time_wait() -> u16 {

@@ -446,8 +446,8 @@ impl Board {
                 return l;
             };
             let mut time = clock(now.saturating_sub(at));
-            if let Some(e) = step.expect {
-                time += &format!(" / usually {}", human(round(e)));
+            if let Some(u) = step.expect.and_then(usually) {
+                time += &format!(" / {u}");
             }
             let quiet = now.saturating_sub(self.last_output);
             if quiet >= QUIET {
@@ -475,10 +475,7 @@ impl Board {
         while k < self.steps.len() {
             let (step, _) = &self.steps[k];
             if Some(&step.node) == here.as_ref() || here.is_none() {
-                let time = step
-                    .expect
-                    .map(|e| format!("usually {}", human(round(e))))
-                    .unwrap_or_default();
+                let time = step.expect.and_then(usually).unwrap_or_default();
                 pending.push(self.step_line(dot, step, &time));
                 k += 1;
                 continue;
@@ -493,7 +490,7 @@ impl Board {
                 .iter()
                 .map(|(s, _)| s.expect)
                 .sum::<Option<Duration>>()
-                .map(|e| format!("usually {}", human(round(e))))
+                .and_then(usually)
                 .unwrap_or_default();
             let group = Step {
                 label: format!("Waiting ({})", count(rest.len(), "step", "steps")),
@@ -853,6 +850,11 @@ fn clock(d: Duration) -> String {
 }
 
 /// 보통 걸리는 시간은 10초 단위로 보여 준다(정확한 값처럼 보이지 않게)
+/// 보통 걸리는 시간. 1초가 안 되면 보여 주지 않는다(`usually 0s`는 어림이 고장 난 것처럼 보인다)
+fn usually(d: Duration) -> Option<String> {
+    (d >= Duration::from_secs(1)).then(|| format!("usually {}", human(round(d))))
+}
+
 fn round(d: Duration) -> Duration {
     let s = d.as_secs();
     if s < 15 {
@@ -970,6 +972,28 @@ mod tests {
     /// 흐리게 하는 제어 문자를 뺀 줄
     fn plain(l: &str) -> String {
         l.replace("\x1b[2m", "").replace("\x1b[0m", "")
+    }
+
+    #[test]
+    fn hides_estimates_under_a_second() {
+        let d = lab("quick");
+        let (mut b, _out, _t) = board(Some((24, 100)));
+        b.plan(
+            &d,
+            "1 node",
+            vec![
+                step("w1-k8s", "Install Kubernetes", Some(40)),
+                step("w1-k8s", "Join the cluster", Some(0)),
+            ],
+        );
+        b.start(0);
+        let l: Vec<String> = b.live_lines().iter().map(|l| plain(l)).collect();
+        assert!(l.iter().any(|x| x.ends_with("/ usually 40s")), "{l:?}");
+        assert!(
+            l.iter().any(|x| x.trim_end().ends_with("Join the cluster")),
+            "{l:?}"
+        );
+        assert!(!l.iter().any(|x| x.contains("usually 0s")), "{l:?}");
     }
 
     #[test]

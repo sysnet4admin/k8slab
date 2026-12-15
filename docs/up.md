@@ -28,6 +28,10 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
    - 실행할 때 `LANG=C`로 영어 출력을 받는다. 잠금 오류는 잠시 뒤 다시 실행한다. `startvm`이 종료 코드 1이어도 출력에
      "successfully started"가 있으면 성공으로 본다(`driver/base.rb`, `driver/version_5_0.rb`).
    - 버전이 7.1보다 낮으면 멈추고 알린다.
+   - `~/.k8slab/vbox`에서 실행한다. `VBoxManage`가 VirtualBox 서비스(VBoxSVC)를 시작하면 서비스는 실행한 폴더를 작업 폴더로 삼고
+     VM을 끌 때마다(`halt`, `destroy`) 네트워크 장치 로그(`<시각>-VBoxHeadless-<PID>.log`)를 그 폴더에 남긴다. 지금 폴더에서
+     실행하면 실습 폴더에 VM마다 1개씩 쌓였다(macOS, VirtualBox 7.2.8에서 확인. 베이그런트도 프로젝트 폴더에서 실행한다). 7일이
+     지난 로그는 지운다. 서비스가 이미 다른 곳에서 시작돼 있으면 그 작업 폴더에 남는다.
 3. 호스트 전용 네트워크: 노드가 사용하는 /24 대역마다 찾고 없으면 만든다.
    - macOS는 `hostonlynet`, Windows는 `hostonlyif`. 이름이 아니라 대역으로 찾는다(`action/network.rb`). Windows 어댑터 이름에는 공백이
      있으므로 줄 전체를 이름으로 읽는다.

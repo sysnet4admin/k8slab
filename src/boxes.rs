@@ -64,7 +64,11 @@ pub fn roots() -> Vec<PathBuf> {
         out.push(d.join("boxes"));
     }
     match std::env::var_os("VAGRANT_HOME") {
-        Some(v) => out.push(PathBuf::from(v).join("boxes")),
+        // VirtualBox 명령은 다른 폴더에서 실행하므로(`vbox::VBoxManage`) 상대 경로는 지금 폴더 기준으로 바꿔 둔다
+        Some(v) => {
+            let v = PathBuf::from(v);
+            out.push(std::path::absolute(&v).unwrap_or(v).join("boxes"))
+        }
         None => {
             if let Some(h) = home() {
                 out.push(h.join(".vagrant.d").join("boxes"));

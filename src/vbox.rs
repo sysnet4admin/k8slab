@@ -24,6 +24,42 @@ pub trait Runner {
 /// 실제 `VBoxManage`
 pub struct VBoxManage {
     path: PathBuf,
+    /// 실행할 폴더([`work_dir`])
+    dir: Option<PathBuf>,
+}
+
+/// 7일이 지난 VirtualBox 로그는 지운다
+const LOG_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// `VBoxManage`를 실행할 폴더(`~/.k8slab/vbox`). `VBoxManage`가 VirtualBox 서비스(VBoxSVC)를 시작하면 서비스는 그 폴더를 작업
+/// 폴더로 삼고, VM을 끌 때마다(`halt`, `destroy`) 네트워크 장치 로그(`<시각>-VBoxHeadless-<PID>.log`)를 거기에 남긴다(macOS,
+/// VirtualBox 7.2.8에서 확인). 실습 폴더에 쌓이지 않게 여기서 실행하고 7일이 지난 로그는 지운다. 만들지 못하면 지금 폴더에서
+/// 실행한다
+fn work_dir() -> Option<PathBuf> {
+    let d = crate::boxes::data_dir()?.join("vbox");
+    std::fs::create_dir_all(&d).ok()?;
+    prune(&d, LOG_AGE);
+    Some(d)
+}
+
+/// `dir`에서 `age`보다 오래된 VirtualBox 로그를 지운다
+fn prune(dir: &Path, age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d > age);
+        if old && name.contains("-VBoxHeadless-") && name.ends_with(".log") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 impl VBoxManage {
@@ -44,7 +80,10 @@ impl VBoxManage {
             ));
         }
         if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
-            return Ok(VBoxManage { path: found });
+            return Ok(VBoxManage {
+                path: found,
+                dir: work_dir(),
+            });
         }
         let exe = if cfg!(windows) {
             "VBoxManage.exe"
@@ -56,7 +95,10 @@ impl VBoxManage {
             .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
             .map(|d| d.join(exe))
             .find(|p| p.is_file())
-            .map(|path| VBoxManage { path })
+            .map(|path| VBoxManage {
+                path,
+                dir: work_dir(),
+            })
             .ok_or_else(|| "Could not find VBoxManage. Install VirtualBox.".into())
     }
 }
@@ -65,7 +107,11 @@ impl Runner for VBoxManage {
     fn run(&self, args: &[String]) -> Result<Output, String> {
         let mut last = Output::default();
         for attempt in 0..3 {
-            let out = Command::new(&self.path)
+            let mut cmd = Command::new(&self.path);
+            if let Some(d) = &self.dir {
+                cmd.current_dir(d);
+            }
+            let out = cmd
                 .args(args)
                 .env("LANG", "C")
                 .env("LC_ALL", "C")
@@ -582,6 +628,36 @@ fn parse_bridged(s: &str) -> Vec<Bridged> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prunes_only_old_virtualbox_logs() {
+        let d = std::env::temp_dir().join(format!("k8slab-vbox-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+        for (name, age) in [
+            ("2026-12-01-01-00-00.000-VBoxHeadless-1.log", Some(old)),
+            ("2026-12-15-01-00-00.000-VBoxHeadless-2.log", None),
+            ("notes.log", Some(old)),
+        ] {
+            let p = d.join(name);
+            let f = std::fs::File::create(&p).unwrap();
+            if let Some(t) = age {
+                f.set_modified(t).unwrap();
+            }
+        }
+        prune(&d, LOG_AGE);
+        let mut left: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["2026-12-15-01-00-00.000-VBoxHeadless-2.log", "notes.log"]
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn reads_an_inaccessible_vm() {

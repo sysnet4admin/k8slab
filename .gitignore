@@ -1,1 +1,4 @@
 target/
+
+# VirtualBox가 VM을 끌 때 남기는 네트워크 장치 로그(VBoxHeadless)
+*-VBoxHeadless-*.log

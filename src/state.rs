@@ -42,6 +42,9 @@ pub struct NodeState {
     /// 비어 있으면 복제를 시작했지만 UUID를 아직 적지 못한 것이다
     pub uuid: String,
     pub provision: Provision,
+    /// 앞 노드를 프로비저닝하는 동안 미리 켰고 아직 게스트 설정(호스트 이름, 고정 IP)을 하지 않았다. 그 사이 `up`이 멈췄으면
+    /// 다음 `up`이 실행 중인 이 VM을 설정부터 한다
+    pub early: bool,
 }
 
 /// 폴더 1개의 상태
@@ -97,6 +100,7 @@ impl State {
                         provision: Provision::parse(
                             n.get("provision").and_then(Value::as_str).unwrap_or(""),
                         ),
+                        early: n.get("early").and_then(Value::as_bool).unwrap_or(false),
                     },
                 );
             }
@@ -109,10 +113,11 @@ impl State {
         let dir = ensure_dir(lab)?;
         let mut nodes = Map::new();
         for (name, n) in &self.nodes {
-            nodes.insert(
-                name.clone(),
-                json!({ "vm": n.vm, "uuid": n.uuid, "provision": n.provision.as_str() }),
-            );
+            let mut v = json!({ "vm": n.vm, "uuid": n.uuid, "provision": n.provision.as_str() });
+            if n.early {
+                v["early"] = json!(true);
+            }
+            nodes.insert(name.clone(), v);
         }
         let text = serde_json::to_string_pretty(&json!({ "nodes": nodes })).unwrap() + "\n";
         let path = dir.join("state.json");
@@ -137,6 +142,7 @@ mod tests {
                 vm: "cp(lab)".into(),
                 uuid: "u-1".into(),
                 provision: Provision::Started,
+                early: false,
             },
         );
         s.save(&lab).unwrap();

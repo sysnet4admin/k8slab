@@ -9,7 +9,7 @@ use crate::lab::{self, Lab, Node};
 use crate::progress::{self, display_width, pad, Step, Ui};
 use crate::state::{NodeState, Provision, State};
 use crate::vbox::{self, Runner, Vbox, VmInfo, VmState};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -586,7 +586,11 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
     let mut hot_added: Vec<&str> = Vec::new();
     let count = found.len();
     let first = found.first().map(|(n, _, _)| n.name.clone());
-    for (k, (node, vm_name, info)) in found.into_iter().enumerate() {
+    // 미리 켠 노드의 번호와 SSH 포트
+    let mut early: HashMap<usize, u16> = HashMap::new();
+    for k in 0..count {
+        let (node, vm_name) = (found[k].0, found[k].1.clone());
+        let info = found[k].2.take();
         let todo = &todos[k];
         if let Some(b) = todo.boot {
             env.ui.start(b);
@@ -612,17 +616,79 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         // 베이그런트 action_start: 실행 중이면 프로비저닝만, 저장됨이면 다시 시작하고 프로비저닝,
         // 일시 정지면 풀기만, 그 밖에는 부팅하고 게스트 설정(호스트 이름, 고정 IP) 뒤 프로비저닝
         let provision_now = provisions(node, &state, opts, Some(&info.state));
-        let (port, configure) = match info.state {
-            VmState::Running => {
-                env.ui
-                    .note(&format!("==> {}: VM is already running", node.name));
+        let was_early = state.nodes.get(&node.name).is_some_and(|s| s.early);
+        let ahead = early.remove(&k);
+        // 부팅할 VM이면 SSH 포트부터 정한다. 다음 노드보다 먼저 정해 포트를 적힌 순서대로 배정한다(베이그런트와 같다)
+        let prepared = if ahead.is_none()
+            && !matches!(
+                info.state,
+                VmState::Running | VmState::Saved | VmState::Paused
+            ) {
+            let p = prepare(env, lab, node, &nets, &info, &in_use)?;
+            taken.insert(p);
+            Some(p)
+        } else {
+            None
+        };
+        // 이 노드를 기다리고 프로비저닝하는 동안 다음 노드의 VM을 부팅해 둔다. 순서와 결과는 그대로다. 하이퍼바이저가 켜진
+        // Windows PC에서는 CPU가 바쁘면 VM이 멈추므로 하지 않는다. 이 노드에서 오류로 멈추면 미리 켠 VM을 끈다
+        let mut guard = Early {
+            vbox: &env.vbox,
+            uuid: None,
+        };
+        let next = k + 1;
+        if !env.hypervisor
+            && next < count
+            && todos[next].boot.is_some()
+            && found[next]
+                .2
+                .as_ref()
+                .is_none_or(|i| matches!(i.state, VmState::PowerOff | VmState::Aborted))
+        {
+            let in_use = |p: u16| taken.contains(&p) || others.contains(&p) || (env.port_busy)(p);
+            let (n, vm) = (found[next].0, found[next].1.clone());
+            let (i, p) = start_early(
+                env,
+                dir,
+                &mut state,
+                lab,
+                &nets,
+                base.as_ref(),
+                n,
+                &vm,
+                found[next].2.take(),
+                &in_use,
+            )?;
+            taken.insert(p);
+            early.insert(next, p);
+            guard.uuid = Some(i.uuid.clone());
+            found[next].2 = Some(i);
+        }
+        let in_use = |p: u16| taken.contains(&p) || others.contains(&p) || (env.port_busy)(p);
+        let (port, configure) = match (ahead, prepared, &info.state) {
+            // 앞 노드 차례에 켠 VM: SSH를 기다려 설정한다
+            (Some(p), _, _) => {
+                env.ui.info(&format!("Waiting for SSH (127.0.0.1:{p})"));
+                wait(env, &info.uuid, p)?;
+                (Some(p), true)
+            }
+            (None, Some(p), _) => {
+                start_and_wait(env, node, &info, p)?;
+                (Some(p), true)
+            }
+            (None, None, VmState::Running) => {
+                // 지난 `up`이 미리 켰지만 게스트 설정 전에 멈춘 VM이면 설정부터 한다
+                if !was_early {
+                    env.ui
+                        .note(&format!("==> {}: VM is already running", node.name));
+                }
                 let port = ssh_port_of(&info);
-                if let (true, Some(p)) = (provision_now, port) {
+                if let (true, Some(p)) = (provision_now || was_early, port) {
                     wait(env, &info.uuid, p)?;
                 }
-                (port, false)
+                (port, was_early)
             }
-            VmState::Saved => {
+            (None, None, VmState::Saved) => {
                 // 저장된 VM은 규칙을 바꿀 수 없다. 포트가 사용 중이면 멈춘다(베이그런트 action_resume)
                 let port = ssh_port_of(&info);
                 if let Some(p) = port.filter(|p| in_use(*p)) {
@@ -639,15 +705,11 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 }
                 (port, false)
             }
-            VmState::Paused => {
+            // 일시 정지
+            (None, None, _) => {
                 env.ui.info("Resuming paused VM");
                 env.vbox.resume(&info.uuid)?;
                 (None, false)
-            }
-            _ => {
-                let port = boot(env, lab, node, &nets, &info, &in_use)?;
-                taken.insert(port);
-                (Some(port), true)
             }
         };
         let configure = configure && (node.hostname.is_some() || node.ip.is_some());
@@ -664,6 +726,12 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 configure_guest(env, &mut *r, node)?;
             }
             remote = Some(r);
+        }
+        if was_early {
+            if let Some(s) = state.nodes.get_mut(&node.name) {
+                s.early = false;
+            }
+            state.save(dir)?;
         }
         if let Some(b) = todo.boot {
             env.ui.done(b);
@@ -686,6 +754,8 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 env.ui.note(&format!("   {l}"));
             }
         }
+        // 이 노드를 마쳤다. 미리 켠 VM은 다음 차례에 사용한다
+        guard.uuid = None;
     }
     if busy {
         let ssh = first.map(|n| format!("Connect: k8slab ssh {n}"));
@@ -888,6 +958,7 @@ fn create<R: Runner>(
             vm: vm_name.to_string(),
             uuid: uuid.clone(),
             provision: Provision::None,
+            early: false,
         },
     );
     state.save(dir)?;
@@ -951,8 +1022,47 @@ pub fn wait<R: Runner>(env: &Env<R>, uuid: &str, port: u16) -> Result<(), String
     })
 }
 
-/// 멈춰 있는 VM에 설정을 다시 적용하고 부팅해 SSH 로그인을 기다린다. 사용한 SSH 포트를 돌려준다
-fn boot<R: Runner>(
+/// [`prepare`]한 VM을 켜고 SSH 로그인을 기다린다
+fn start_and_wait<R: Runner>(
+    env: &Env<R>,
+    node: &Node,
+    info: &VmInfo,
+    port: u16,
+) -> Result<(), String> {
+    let cpus = node.cpus.or(info.cpus).unwrap_or(1);
+    let one_cpu_boot = env.hypervisor && cpus > 1;
+    if one_cpu_boot {
+        env.ui.info(&format!(
+            "Booting (SSH 127.0.0.1:{port}, with 1 CPU, then adding CPUs up to {cpus})"
+        ));
+    } else {
+        env.ui.info(&format!("Booting (SSH 127.0.0.1:{port})"));
+    }
+    env.vbox.start(&info.uuid)?;
+    wait(env, &info.uuid, port)?;
+    if one_cpu_boot {
+        hot_add_cpus(env, &info.uuid, port, cpus)
+            .map_err(|e| format!("{}: Could not add CPUs up to {cpus}: {e}", node.name))?;
+    }
+    Ok(())
+}
+
+/// 미리 켠 다음 노드의 VM. 지금 노드에서 오류로 멈추면 끈다. 게스트 설정 전이므로 다음 `up`이 부팅하며 설정한다
+struct Early<'a, R: Runner> {
+    vbox: &'a Vbox<R>,
+    uuid: Option<String>,
+}
+
+impl<R: Runner> Drop for Early<'_, R> {
+    fn drop(&mut self) {
+        if let Some(u) = &self.uuid {
+            let _ = self.vbox.poweroff(u);
+        }
+    }
+}
+
+/// 부팅하기 전에 VM 설정을 다시 적용하고 SSH 포트 규칙을 만든다. 사용할 SSH 포트를 돌려준다
+fn prepare<R: Runner>(
     env: &Env<R>,
     lab: &Lab,
     node: &Node,
@@ -1012,20 +1122,42 @@ fn boot<R: Runner>(
         &info.uuid,
         &["--natpf1".into(), format!("ssh,tcp,{host_ip},{port},,22")],
     )?;
-    if one_cpu_boot {
-        env.ui.info(&format!(
-            "Booting (SSH 127.0.0.1:{port}, with 1 CPU, then adding CPUs up to {cpus})"
-        ));
-    } else {
-        env.ui.info(&format!("Booting (SSH 127.0.0.1:{port})"));
-    }
-    env.vbox.start(&info.uuid)?;
-    wait(env, &info.uuid, port)?;
-    if one_cpu_boot {
-        hot_add_cpus(env, &info.uuid, port, cpus)
-            .map_err(|e| format!("{}: Could not add CPUs up to {cpus}: {e}", node.name))?;
-    }
     Ok(port)
+}
+
+/// 다음 노드의 VM을 지금 만들어 켜 두고 SSH는 기다리지 않는다. 지금 노드를 기다리고 프로비저닝하는 동안 부팅이 끝난다.
+/// 게스트 설정(호스트 이름, 고정 IP)은 그 노드 차례에 한다. 그 전에 `up`이 멈추면 다음 `up`이 설정부터 하도록 상태에 표시한다
+#[allow(clippy::too_many_arguments)]
+fn start_early<R: Runner>(
+    env: &Env<R>,
+    dir: &Path,
+    state: &mut State,
+    lab: &Lab,
+    nets: &BTreeMap<[u8; 3], String>,
+    base: Option<&(String, BoxDir)>,
+    node: &Node,
+    vm_name: &str,
+    info: Option<VmInfo>,
+    in_use: &dyn Fn(u16) -> bool,
+) -> Result<(VmInfo, u16), String> {
+    let info = match info {
+        Some(i) => i,
+        None => {
+            let (base_vm, b) = base.expect("the base VM is ready when there are nodes to create");
+            create(env, dir, state, node, vm_name, base_vm, b)?
+        }
+    };
+    let port = prepare(env, lab, node, nets, &info, in_use)?;
+    env.ui.info(&format!(
+        "Starting {} now so that it boots in the meantime (SSH 127.0.0.1:{port})",
+        node.name
+    ));
+    if let Some(s) = state.nodes.get_mut(&node.name) {
+        s.early = true;
+    }
+    state.save(dir)?;
+    env.vbox.start(&info.uuid)?;
+    Ok((info, port))
 }
 
 /// Windows 하이퍼바이저가 켜져 있으면 VirtualBox 7.2가 APIC를 직접 흉내 내는데 이때 CPU 사이 인터럽트(IPI)가 제때 전달되지
@@ -1175,8 +1307,19 @@ provision = [{ script = "a.sh" }]
         let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
         assert!(err.contains("a.sh") && err.contains("exit code 2"), "{err}");
         assert_eq!(provision_of(&dir, "cp"), Provision::Started);
-        // 워커로 넘어가지 않는다
-        assert!(!fake.has("--name w1(prov)"));
+        // 워커는 컨트롤 플레인을 프로비저닝하는 동안 미리 켰다가 끈다. 프로비저닝과 게스트 설정은 하지 않는다
+        assert!(fake.has("--name w1(prov)"));
+        assert!(fake.has("controlvm uuid-w1(prov) poweroff"));
+        assert_eq!(fake.vms.borrow()["w1(prov)"].state, "poweroff");
+        assert!(State::load(&dir).unwrap().nodes["w1"].early);
+        assert_eq!(
+            log.sent
+                .borrow()
+                .iter()
+                .filter(|(p, _)| *p == 60101)
+                .count(),
+            0
+        );
         assert!(log.printed.borrow().iter().any(|l| l == "    cp: boom"));
         // 실패한 단계라고 화면에 남긴다
         assert_eq!(log.printed.borrow().last().unwrap(), "fail");
@@ -1194,6 +1337,147 @@ provision = [{ script = "a.sh" }]
             0
         );
         assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+        // 꺼 둔 워커는 다시 부팅하며 게스트 설정을 하고 표시를 지운다
+        assert_eq!(log.count("hostnamectl set-hostname 'w1-k8s'"), 1);
+        assert!(!State::load(&dir).unwrap().nodes["w1"].early);
+    }
+
+    #[test]
+    fn starts_the_next_vm_while_provisioning() {
+        let (roots, dir) = setup_prov("early");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, waited) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // 워커의 VM은 컨트롤 플레인의 단계 안에서 켜고, 워커 차례에는 SSH만 기다린다
+        let printed = log.printed.borrow().clone();
+        let at = |s: &str| printed.iter().position(|l| l.contains(s)).unwrap();
+        assert!(
+            at("Starting w1 now") < at("< cp: Create and boot VM"),
+            "{printed:?}"
+        );
+        assert!(at("Starting w1 now") < at("> cp: a.sh"), "{printed:?}");
+        assert!(
+            at("Waiting for SSH (127.0.0.1:60101)") > at("< cp: c.txt"),
+            "{printed:?}"
+        );
+        assert_eq!(*waited.borrow(), [60010, 60101]);
+        assert_eq!(
+            fake.log
+                .borrow()
+                .iter()
+                .filter(|l| l.contains("startvm"))
+                .count(),
+            2
+        );
+        // 워커도 게스트 설정과 프로비저닝을 하고 표시가 남지 않는다
+        assert_eq!(log.count("hostnamectl set-hostname 'w1-k8s'"), 1);
+        assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+        assert!(!State::load(&dir).unwrap().nodes["w1"].early);
+    }
+
+    #[test]
+    fn restart_boots_the_next_vm_while_waiting() {
+        let (roots, dir) = setup_prov("early-restart");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, waited) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // halt 뒤 up: 프로비저닝은 없고 부팅만 한다. 컨트롤 플레인을 기다리기 전에 워커를 켠다
+        fake.set_state("cp(prov)", "poweroff");
+        fake.set_state("w1(prov)", "poweroff");
+        fake.log.borrow_mut().clear();
+        log.printed.borrow_mut().clear();
+        log.clear();
+        waited.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let starts: Vec<String> = fake
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| l.starts_with("startvm"))
+            .cloned()
+            .collect();
+        assert_eq!(starts.len(), 2, "{starts:?}");
+        assert!(starts[0].contains("w1(prov)"), "{starts:?}");
+        assert_eq!(*waited.borrow(), [60010, 60101]);
+        // 포트는 적힌 순서대로 정한다
+        let printed = log.printed.borrow().clone();
+        let at = |s: &str| printed.iter().position(|l| l.contains(s)).unwrap();
+        assert!(
+            at("Booting (SSH 127.0.0.1:60010)") > at("Starting w1 now"),
+            "{printed:?}"
+        );
+        assert_eq!(
+            log.count("/tmp/vagrant-shell"),
+            0,
+            "프로비저닝은 처음 1번만"
+        );
+    }
+
+    #[test]
+    fn powers_off_the_early_vm_when_this_node_fails() {
+        let (roots, dir) = setup_prov("early-fail");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (mut e, _) = env_with(&fake, roots, &[], true, &log);
+        e.wait_ssh = Box::new(|p, _, _| {
+            if p == 60010 {
+                Err("timed out".into())
+            } else {
+                Ok(())
+            }
+        });
+        let lab = lab::parse(PROV_LAB).unwrap();
+        let err = up(&e, &dir, &lab, &Options::default()).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert_eq!(fake.vms.borrow()["w1(prov)"].state, "poweroff");
+        assert!(fake.has("controlvm uuid-w1(prov) poweroff"));
+        assert!(State::load(&dir).unwrap().nodes["w1"].early);
+    }
+
+    #[test]
+    fn does_not_start_early_with_the_hypervisor_on() {
+        let (roots, dir) = setup_prov("early-hv");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        *log.fail.borrow_mut() = Some("/tmp/vagrant-shell \"1.35.0\"");
+        let (mut e, _) = env_with(&fake, roots, &[], true, &log);
+        e.hypervisor = true;
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap_err();
+        assert!(!fake.has("--name w1(prov)"));
+    }
+
+    #[test]
+    fn configures_a_vm_left_running_before_its_setup() {
+        let (roots, dir) = setup_prov("early-left");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        let (e, waited) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // 워커를 미리 켠 뒤 게스트 설정 전에 up이 멈춘 상태(Ctrl-C 등)
+        let mut st = State::load(&dir).unwrap();
+        let w1 = st.nodes.get_mut("w1").unwrap();
+        w1.early = true;
+        w1.provision = Provision::None;
+        st.save(&dir).unwrap();
+        log.clear();
+        waited.borrow_mut().clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        // 실행 중이지만 설정부터 하고 프로비저닝한다
+        assert_eq!(*waited.borrow(), [60101]);
+        assert_eq!(log.count("hostnamectl set-hostname 'w1-k8s'"), 1);
+        assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+        assert!(!State::load(&dir).unwrap().nodes["w1"].early);
+        assert!(!log
+            .printed
+            .borrow()
+            .iter()
+            .any(|l| l.contains("w1: VM is already running")));
     }
 
     #[test]
@@ -1578,6 +1862,7 @@ provision = [{ script = "a.sh" }]
                 vm: "cp-k8s(lab)".into(),
                 uuid: String::new(),
                 provision: Provision::None,
+                early: false,
             },
         );
         s.save(&dir).unwrap();
@@ -1600,6 +1885,7 @@ provision = [{ script = "a.sh" }]
                 vm: "cp-k8s(lab)".into(),
                 uuid: "uuid-gone".into(),
                 provision: Provision::Done,
+                early: false,
             },
         );
         s.save(&dir).unwrap();

@@ -227,6 +227,7 @@ pub fn wait_login(port: u16, limit: Duration, alive: &dyn Fn() -> bool) -> Resul
                 crate::progress::human(limit)
             ));
         }
-        std::thread::sleep(Duration::from_secs(3));
+        // 부팅이 끝나는 순간을 늦게 알아채지 않게 1초마다 다시 시도한다(3초이면 노드마다 평균 1.5초를 더 기다린다)
+        std::thread::sleep(Duration::from_secs(1));
     }
 }

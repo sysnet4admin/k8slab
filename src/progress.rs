@@ -144,9 +144,15 @@ impl Board {
             .position(|(_, s)| matches!(s, Status::Running(_)))
     }
 
+    /// 로그 파일에 적는다. 줄마다 `up`을 시작한 뒤 지난 시간(`[분:초]`)을 붙여 단계 안에서 무엇이 오래 걸리는지 볼 수 있게 한다
     fn log(&mut self, line: &str) {
+        let t = self
+            .began
+            .map(|b| self.now().saturating_sub(b))
+            .unwrap_or_default()
+            .as_secs();
         if let Some(f) = &mut self.log {
-            let _ = writeln!(f, "{line}");
+            let _ = writeln!(f, "[{:02}:{:02}] {line}", t / 60, t % 60);
         }
     }
 
@@ -1043,9 +1049,13 @@ mod tests {
         assert!(!shown.contains("bred"), "{shown:?}");
         // 로그에는 모두 남는다
         let log = std::fs::read_to_string(d.join(b.log_path.clone().unwrap())).unwrap();
-        assert!(log.contains("    cp-k8s: b\x1b[31mred\x1b[0m\n"), "{log}");
+        // 줄마다 시작한 뒤 지난 시간이 붙는다
         assert!(
-            log.contains("==> cp-k8s: Install Kubernetes done (1m 22s)\n"),
+            log.contains("[01:00]     cp-k8s: b\x1b[31mred\x1b[0m\n"),
+            "{log}"
+        );
+        assert!(
+            log.contains("[02:10] ==> cp-k8s: Install Kubernetes done (1m 22s)\n"),
             "{log}"
         );
         std::fs::remove_dir_all(&d).unwrap();

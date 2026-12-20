@@ -81,6 +81,15 @@ enum Status {
 /// 시작한 뒤 지난 시간을 돌려준다
 type Clock = Box<dyn Fn() -> Duration + Send>;
 
+/// 사용자가 창을 위로 올렸는지 알 수 있는 콘솔(Windows 기본 콘솔). 기본 콘솔은 커서가 보이는 창 밖에 있으면 커서를 창 아래
+/// 끝으로 끌어온 뒤 상대 이동(`ESC [ n A`)을 한다. 그래서 위로 올린 채 다시 그리면 위의 줄을 덮어쓴다
+trait Console: Send {
+    /// 커서와 그 위 `lines`줄이 모두 보이는 창 안에 있는지
+    fn visible(&self, lines: usize) -> bool;
+    /// 커서가 창 아래 끝에 오도록 창을 옮긴다
+    fn reveal(&self);
+}
+
 /// 화면의 상태. 출력은 [`Progress`]가 잠그고 부르는 쪽과 1초에 2번 다시 그리는 스레드가 함께 사용한다
 struct Board {
     out: Box<dyn Write + Send>,
@@ -89,6 +98,8 @@ struct Board {
     size: Option<Box<dyn Fn() -> (usize, usize) + Send>>,
     /// ✓ 같은 기호를 사용할 수 있는지(Windows 10의 기본 콘솔 글꼴에는 없다)
     unicode: bool,
+    /// 창을 위로 올렸는지 알 수 있는 콘솔. 없으면 늘 보인다고 본다
+    console: Option<Box<dyn Console>>,
     /// 이 PC에서 걸린 시간을 적어 두는 파일
     history_path: Option<PathBuf>,
     history: BTreeMap<String, f64>,
@@ -117,6 +128,7 @@ impl Board {
             clock,
             size: None,
             unicode: true,
+            console: None,
             history_path: None,
             history: BTreeMap::new(),
             log: None,
@@ -164,9 +176,22 @@ impl Board {
 
     fn erase(&mut self) {
         if self.drawn > 0 {
+            // 위로 올린 창에서 지우면 엉뚱한 줄을 지우므로 창을 먼저 되돌린다
+            if self.hidden() {
+                if let Some(c) = &self.console {
+                    c.reveal();
+                }
+            }
             let _ = write!(self.out, "\x1b[{}A\x1b[J", self.drawn);
             self.drawn = 0;
         }
+    }
+
+    /// 다시 그리는 줄이 보이는 창 밖에 있는지(사용자가 창을 위로 올렸다)
+    fn hidden(&self) -> bool {
+        self.console
+            .as_ref()
+            .is_some_and(|c| !c.visible(self.drawn))
     }
 
     fn plan(&mut self, lab: &Path, title: &str, steps: Vec<Step>) {
@@ -402,6 +427,10 @@ impl Board {
     }
 
     fn draw(&mut self) {
+        // 사용자가 창을 위로 올려 읽는 동안은 다시 그리지 않는다. 남길 줄이 생기면 [`erase`](Self::erase)가 창을 되돌린다
+        if self.drawn > 0 && self.hidden() {
+            return;
+        }
         let lines = self.live_lines();
         self.erase();
         let mut s = String::new();
@@ -671,6 +700,7 @@ impl Progress {
                     .map(|(w, h)| (h.0 as usize, w.0 as usize))
                     .unwrap_or((24, 80))
             }));
+            board.console = console();
         }
         // Windows Terminal과 VS Code 터미널에는 기호 글꼴이 있다. Windows 10의 기본 콘솔에는 없을 수 있다
         board.unicode = !cfg!(windows)
@@ -904,6 +934,61 @@ fn enable_ansi() -> bool {
     true
 }
 
+/// Windows 콘솔의 커서와 보이는 창. Windows Terminal(ConPTY)은 버퍼가 창과 같은 크기라 늘 보인다
+#[cfg(windows)]
+struct Conhost;
+
+#[cfg(windows)]
+impl Conhost {
+    fn info() -> Option<windows_sys::Win32::System::Console::CONSOLE_SCREEN_BUFFER_INFO> {
+        use windows_sys::Win32::System::Console::{
+            GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE,
+        };
+        unsafe {
+            let mut i = std::mem::zeroed();
+            (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut i) != 0).then_some(i)
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Console for Conhost {
+    fn visible(&self, lines: usize) -> bool {
+        let Some(i) = Self::info() else { return true };
+        let (y, w) = (i32::from(i.dwCursorPosition.Y), i.srWindow);
+        y <= i32::from(w.Bottom) && y - lines as i32 >= i32::from(w.Top)
+    }
+
+    fn reveal(&self) {
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, SetConsoleWindowInfo, SMALL_RECT, STD_OUTPUT_HANDLE,
+        };
+        let Some(i) = Self::info() else { return };
+        let w = i.srWindow;
+        let height = w.Bottom - w.Top;
+        let top = (i.dwCursorPosition.Y - height).max(0);
+        let rect = SMALL_RECT {
+            Left: w.Left,
+            Top: top,
+            Right: w.Right,
+            Bottom: top + height,
+        };
+        unsafe {
+            SetConsoleWindowInfo(GetStdHandle(STD_OUTPUT_HANDLE), 1, &rect);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn console() -> Option<Box<dyn Console>> {
+    Some(Box::new(Conhost))
+}
+
+#[cfg(not(windows))]
+fn console() -> Option<Box<dyn Console>> {
+    None
+}
+
 /// 아무것도 보여 주지 않는 화면
 #[cfg(test)]
 pub(crate) struct Quiet;
@@ -978,6 +1063,62 @@ mod tests {
     /// 흐리게 하는 제어 문자를 뺀 줄
     fn plain(l: &str) -> String {
         l.replace("\x1b[2m", "").replace("\x1b[0m", "")
+    }
+
+    /// 사용자가 창을 위로 올린 콘솔. 되돌리면 다시 보인다
+    struct Scrolled {
+        up: Arc<AtomicBool>,
+        reveals: Arc<AtomicU64>,
+    }
+    impl Console for Scrolled {
+        fn visible(&self, _: usize) -> bool {
+            !self.up.load(Ordering::Relaxed)
+        }
+        fn reveal(&self) {
+            self.up.store(false, Ordering::Relaxed);
+            self.reveals.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn waits_while_the_window_is_scrolled_up() {
+        let d = lab("scrolled");
+        let (mut b, out, t) = board(Some((24, 100)));
+        let up = Arc::new(AtomicBool::new(false));
+        let reveals = Arc::new(AtomicU64::new(0));
+        b.console = Some(Box::new(Scrolled {
+            up: up.clone(),
+            reveals: reveals.clone(),
+        }));
+        b.plan(
+            &d,
+            "1 node",
+            vec![
+                step("cp-k8s", "Boot VM", Some(20)),
+                step("cp-k8s", "Install", Some(40)),
+            ],
+        );
+        b.start(0);
+        out.take();
+        // 위로 올려 읽는 동안은 시계가 가도, 출력이 와도 다시 그리지 않는다
+        up.store(true, Ordering::Relaxed);
+        t.store(5, Ordering::Relaxed);
+        b.tick();
+        b.output("Booting");
+        assert_eq!(out.take(), "");
+        assert_eq!(reveals.load(Ordering::Relaxed), 0);
+        // 남길 줄이 생기면 창을 되돌린 뒤 지우고 적는다
+        t.store(10, Ordering::Relaxed);
+        b.done(0);
+        assert_eq!(reveals.load(Ordering::Relaxed), 1);
+        let shown = out.take();
+        assert!(shown.contains("Boot VM  10s\n"), "{shown:?}");
+        // 되돌린 뒤에는 다시 그린다
+        b.start(1);
+        out.take();
+        t.store(11, Ordering::Relaxed);
+        b.tick();
+        assert!(out.take().contains("Install"));
     }
 
     #[test]

@@ -82,12 +82,22 @@ enum Status {
 type Clock = Box<dyn Fn() -> Duration + Send>;
 
 /// 사용자가 창을 위로 올렸는지 알 수 있는 콘솔(Windows 기본 콘솔). 기본 콘솔은 커서가 보이는 창 밖에 있으면 커서를 창 아래
-/// 끝으로 끌어온 뒤 상대 이동(`ESC [ n A`)을 한다. 그래서 위로 올린 채 다시 그리면 위의 줄을 덮어쓴다
+/// 끝으로 끌어온 뒤 상대 이동(`ESC [ n A`)을 한다. 그래서 위로 올린 채 다시 그리면 위의 줄을 덮어쓴다. 또 출력할 때마다 창을
+/// 가장 아래로 되돌린다. 커서 아래에 빈 줄이 있으면(앞에서 다시 그리는 줄이 더 많았다) 창을 조금 올려도 커서가 창 안에 남으므로
+/// 커서만 보고는 올렸는지 알 수 없다
 trait Console: Send {
-    /// 커서와 그 위 `lines`줄이 모두 보이는 창 안에 있는지
-    fn visible(&self, lines: usize) -> bool;
+    /// 보이는 창과 커서. 알 수 없으면 없다
+    fn view(&self) -> Option<View>;
     /// 커서가 창 아래 끝에 오도록 창을 옮긴다
     fn reveal(&self);
+}
+
+/// 보이는 창의 위 끝 행, 줄 수, 커서 행(버퍼 기준)
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct View {
+    top: i32,
+    height: i32,
+    cursor: i32,
 }
 
 /// 화면의 상태. 출력은 [`Progress`]가 잠그고 부르는 쪽과 1초에 2번 다시 그리는 스레드가 함께 사용한다
@@ -100,6 +110,8 @@ struct Board {
     unicode: bool,
     /// 창을 위로 올렸는지 알 수 있는 콘솔. 없으면 늘 보인다고 본다
     console: Option<Box<dyn Console>>,
+    /// 마지막으로 출력한 직후의 창. 그 뒤 창이 움직였으면 사용자가 움직인 것이다
+    seen: Option<View>,
     /// 이 PC에서 걸린 시간을 적어 두는 파일
     history_path: Option<PathBuf>,
     history: BTreeMap<String, f64>,
@@ -129,6 +141,7 @@ impl Board {
             size: None,
             unicode: true,
             console: None,
+            seen: None,
             history_path: None,
             history: BTreeMap::new(),
             log: None,
@@ -172,13 +185,15 @@ impl Board {
     fn write(&mut self, line: &str) {
         self.erase();
         let _ = writeln!(self.out, "{line}");
+        let _ = self.out.flush();
+        self.remember_view();
     }
 
     fn erase(&mut self) {
         if self.drawn > 0 {
-            // 위로 올린 창에서 지우면 엉뚱한 줄을 지우므로 창을 먼저 되돌린다
-            if self.hidden() {
-                if let Some(c) = &self.console {
+            // 다시 그리는 줄이 창 밖에 있을 때 지우면 엉뚱한 줄을 지우므로 창을 먼저 되돌린다
+            if let Some(c) = &self.console {
+                if c.view().is_some_and(|v| outside(v, self.drawn)) {
                     c.reveal();
                 }
             }
@@ -187,11 +202,19 @@ impl Board {
         }
     }
 
-    /// 다시 그리는 줄이 보이는 창 밖에 있는지(사용자가 창을 위로 올렸다)
-    fn hidden(&self) -> bool {
-        self.console
-            .as_ref()
-            .is_some_and(|c| !c.visible(self.drawn))
+    /// 마지막으로 출력한 뒤 사용자가 창을 위아래로 움직였는지. 창 크기가 바뀐 것은 움직인 것으로 보지 않는다
+    fn scrolled(&self) -> bool {
+        let Some(now) = self.console.as_ref().and_then(|c| c.view()) else {
+            return false;
+        };
+        outside(now, self.drawn)
+            || self
+                .seen
+                .is_some_and(|s| s.height == now.height && s.top != now.top)
+    }
+
+    fn remember_view(&mut self) {
+        self.seen = self.console.as_ref().and_then(|c| c.view());
     }
 
     fn plan(&mut self, lab: &Path, title: &str, steps: Vec<Step>) {
@@ -427,8 +450,8 @@ impl Board {
     }
 
     fn draw(&mut self) {
-        // 사용자가 창을 위로 올려 읽는 동안은 다시 그리지 않는다. 남길 줄이 생기면 [`erase`](Self::erase)가 창을 되돌린다
-        if self.drawn > 0 && self.hidden() {
+        // 사용자가 창을 올려 읽는 동안은 다시 그리지 않는다(기본 콘솔은 출력하면 창을 되돌린다). 남길 줄이 생기면 적는다
+        if self.drawn > 0 && self.scrolled() {
             return;
         }
         let lines = self.live_lines();
@@ -442,6 +465,7 @@ impl Board {
         let _ = self.out.flush();
         self.drawn = lines.len();
         self.drew_at = Some(self.now());
+        self.remember_view();
     }
 
     /// 노드 이름 칸과 단계 이름 칸을 맞춘 1줄
@@ -934,7 +958,12 @@ fn enable_ansi() -> bool {
     true
 }
 
-/// Windows 콘솔의 커서와 보이는 창. Windows Terminal(ConPTY)은 버퍼가 창과 같은 크기라 늘 보인다
+/// 커서나 그 위 `lines`줄(다시 그리는 줄)이 보이는 창 밖에 있는지
+fn outside(v: View, lines: usize) -> bool {
+    v.cursor > v.top + v.height - 1 || v.cursor - (lines as i32) < v.top
+}
+
+/// Windows 콘솔의 커서와 보이는 창. Windows Terminal(ConPTY)은 버퍼가 창과 같은 크기라 창이 움직이지 않는다
 #[cfg(windows)]
 struct Conhost;
 
@@ -953,10 +982,14 @@ impl Conhost {
 
 #[cfg(windows)]
 impl Console for Conhost {
-    fn visible(&self, lines: usize) -> bool {
-        let Some(i) = Self::info() else { return true };
-        let (y, w) = (i32::from(i.dwCursorPosition.Y), i.srWindow);
-        y <= i32::from(w.Bottom) && y - lines as i32 >= i32::from(w.Top)
+    fn view(&self) -> Option<View> {
+        let i = Self::info()?;
+        let w = i.srWindow;
+        Some(View {
+            top: i32::from(w.Top),
+            height: i32::from(w.Bottom) - i32::from(w.Top) + 1,
+            cursor: i32::from(i.dwCursorPosition.Y),
+        })
     }
 
     fn reveal(&self) {
@@ -1065,29 +1098,40 @@ mod tests {
         l.replace("\x1b[2m", "").replace("\x1b[0m", "")
     }
 
-    /// 사용자가 창을 위로 올린 콘솔. 되돌리면 다시 보인다
-    struct Scrolled {
-        up: Arc<AtomicBool>,
+    /// 시험이 창을 움직이는 콘솔. 출력해도 창은 그대로다(시험이 움직인다). 되돌리면 커서가 창 아래 끝에 온다
+    struct FakeConsole {
+        view: Arc<Mutex<View>>,
         reveals: Arc<AtomicU64>,
     }
-    impl Console for Scrolled {
-        fn visible(&self, _: usize) -> bool {
-            !self.up.load(Ordering::Relaxed)
+    impl Console for FakeConsole {
+        fn view(&self) -> Option<View> {
+            Some(*self.view.lock().unwrap())
         }
         fn reveal(&self) {
-            self.up.store(false, Ordering::Relaxed);
+            let mut v = self.view.lock().unwrap();
+            v.top = v.cursor - v.height + 1;
             self.reveals.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    #[test]
-    fn waits_while_the_window_is_scrolled_up() {
+    /// 창 100~149행, 커서 140행(커서 아래에 빈 줄이 있다)인 화면
+    fn scrollable() -> (
+        Board,
+        Shared,
+        Arc<AtomicU64>,
+        Arc<Mutex<View>>,
+        Arc<AtomicU64>,
+    ) {
         let d = lab("scrolled");
         let (mut b, out, t) = board(Some((24, 100)));
-        let up = Arc::new(AtomicBool::new(false));
+        let view = Arc::new(Mutex::new(View {
+            top: 100,
+            height: 50,
+            cursor: 140,
+        }));
         let reveals = Arc::new(AtomicU64::new(0));
-        b.console = Some(Box::new(Scrolled {
-            up: up.clone(),
+        b.console = Some(Box::new(FakeConsole {
+            view: view.clone(),
             reveals: reveals.clone(),
         }));
         b.plan(
@@ -1100,25 +1144,57 @@ mod tests {
         );
         b.start(0);
         out.take();
-        // 위로 올려 읽는 동안은 시계가 가도, 출력이 와도 다시 그리지 않는다
-        up.store(true, Ordering::Relaxed);
+        (b, out, t, view, reveals)
+    }
+
+    #[test]
+    fn waits_while_the_window_is_scrolled_up() {
+        let (mut b, out, t, view, reveals) = scrollable();
+        // 조금 올려 커서가 아직 창 안에 있어도 사용자가 움직였으니 시계가 가도, 출력이 와도 다시 그리지 않는다
+        view.lock().unwrap().top = 95;
         t.store(5, Ordering::Relaxed);
         b.tick();
         b.output("Booting");
         assert_eq!(out.take(), "");
-        assert_eq!(reveals.load(Ordering::Relaxed), 0);
-        // 남길 줄이 생기면 창을 되돌린 뒤 지우고 적는다
+        // 남길 줄은 적는다. 다시 그리는 줄이 창 안에 있으니 창을 옮기지 않아도 된다
         t.store(10, Ordering::Relaxed);
         b.done(0);
-        assert_eq!(reveals.load(Ordering::Relaxed), 1);
-        let shown = out.take();
-        assert!(shown.contains("Boot VM  10s\n"), "{shown:?}");
-        // 되돌린 뒤에는 다시 그린다
+        assert_eq!(reveals.load(Ordering::Relaxed), 0);
+        assert!(out.take().contains("Boot VM  10s\n"));
+        // 적은 뒤의 창을 기억하므로 그 뒤로는 다시 그린다
         b.start(1);
         out.take();
         t.store(11, Ordering::Relaxed);
         b.tick();
         assert!(out.take().contains("Install"));
+    }
+
+    #[test]
+    fn brings_the_window_back_before_erasing_lines_outside_it() {
+        let (mut b, out, t, view, reveals) = scrollable();
+        // 많이 올려 커서가 창 밖에 있다
+        view.lock().unwrap().top = 80;
+        t.store(5, Ordering::Relaxed);
+        b.tick();
+        assert_eq!(out.take(), "");
+        // 지우기 전에 창을 되돌린다(되돌리지 않으면 기본 콘솔이 창 안의 다른 줄을 지운다)
+        t.store(10, Ordering::Relaxed);
+        b.done(0);
+        assert_eq!(reveals.load(Ordering::Relaxed), 1);
+        assert!(out.take().contains("Boot VM  10s\n"));
+    }
+
+    #[test]
+    fn keeps_drawing_when_the_window_is_resized() {
+        let (mut b, out, t, view, _) = scrollable();
+        {
+            let mut v = view.lock().unwrap();
+            v.top = 101;
+            v.height = 40;
+        }
+        t.store(5, Ordering::Relaxed);
+        b.tick();
+        assert!(out.take().contains("Boot VM"));
     }
 
     #[test]

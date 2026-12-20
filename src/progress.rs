@@ -116,6 +116,8 @@ struct Board {
     history_path: Option<PathBuf>,
     history: BTreeMap<String, f64>,
     log: Option<std::fs::File>,
+    /// 로그 파일을 열기 전(`plan` 전)에 나온 줄. 열 때 먼저 적는다
+    early_log: Vec<String>,
     /// 화면에 보일 로그 파일 위치(실습 폴더 기준)
     log_path: Option<PathBuf>,
     steps: Vec<(Step, Status)>,
@@ -145,6 +147,7 @@ impl Board {
             history_path: None,
             history: BTreeMap::new(),
             log: None,
+            early_log: Vec::new(),
             log_path: None,
             steps: Vec::new(),
             began: None,
@@ -176,8 +179,12 @@ impl Board {
             .map(|b| self.now().saturating_sub(b))
             .unwrap_or_default()
             .as_secs();
-        if let Some(f) = &mut self.log {
-            let _ = writeln!(f, "[{:02}:{:02}] {line}", t / 60, t % 60);
+        let line = format!("[{:02}:{:02}] {line}", t / 60, t % 60);
+        match &mut self.log {
+            Some(f) => {
+                let _ = writeln!(f, "{line}");
+            }
+            None => self.early_log.push(line),
         }
     }
 
@@ -672,7 +679,10 @@ impl Board {
             return;
         }
         let path = dir.join(format!("up-{}.log", local_stamp()));
-        if let Ok(f) = std::fs::File::create(&path) {
+        if let Ok(mut f) = std::fs::File::create(&path) {
+            for line in self.early_log.drain(..) {
+                let _ = writeln!(f, "{line}");
+            }
             self.log = Some(f);
             self.log_path = Some(
                 path.strip_prefix(lab)
@@ -1195,6 +1205,26 @@ mod tests {
         t.store(5, Ordering::Relaxed);
         b.tick();
         assert!(out.take().contains("Boot VM"));
+    }
+
+    #[test]
+    fn keeps_lines_written_before_the_log_opens() {
+        let d = lab("early-log");
+        let (mut b, _out, _t) = board(Some((24, 100)));
+        b.note("==> cp: Provisioning did not finish last time, recreating the VM");
+        b.plan(
+            &d,
+            "1 node",
+            vec![step("cp", "Create and boot VM", Some(20))],
+        );
+        let log = std::fs::read_to_string(d.join(b.log_path.clone().unwrap())).unwrap();
+        assert!(
+            log.starts_with(
+                "[00:00] ==> cp: Provisioning did not finish last time, recreating the VM\n"
+            ),
+            "{log}"
+        );
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

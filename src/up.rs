@@ -437,6 +437,10 @@ fn plan(
         let vm = info.as_ref().map(|i| &i.state);
         let (label, what, expect) = match vm {
             None => ("Create and boot VM", "boot", NEW_VM_SECS),
+            // 앞 노드 차례에 미리 켰지만 게스트 설정 전에 멈춘 VM은 설정부터 하므로 단계를 둔다
+            Some(VmState::Running) if state.nodes.get(&node.name).is_some_and(|s| s.early) => {
+                ("Boot VM", "start", START_SECS)
+            }
             Some(VmState::Running) => ("", "", 0),
             Some(VmState::Saved) => ("Start from saved state", "start", START_SECS),
             Some(VmState::Paused) => ("Resume VM", "resume", 1),
@@ -1569,6 +1573,10 @@ provision = [{ script = "a.sh" }]
             .borrow()
             .iter()
             .any(|l| l.contains("w1: VM is already running")));
+        // 설정은 w1의 단계 안에서 한다(노드 이름이 붙는다)
+        let printed = log.printed.borrow().clone();
+        let at = |s: &str| printed.iter().position(|l| l == s).unwrap();
+        assert!(at("> w1: Boot VM") < at("< w1: Boot VM"), "{printed:?}");
     }
 
     #[test]

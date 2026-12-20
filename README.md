@@ -150,8 +150,8 @@ k8slab up: Default lab (Kubernetes 1.37), 4 nodes
   끝나면 아래로 돌아옵니다.
 - 노드 차례가 되면 다음 노드의 VM도 미리 부팅해 둡니다. 그래서 `k8slab status`에 아직 차례가 아닌 노드가 `running`으로 보일 수
   있습니다. Windows 하이퍼바이저가 켜진 PC에서는 미리 부팅하지 않습니다.
-- `up` 도중 Ctrl-C로 멈췄거나 스크립트가 실패했으면 `k8slab destroy -f` 뒤 `k8slab up`으로 다시 만듭니다. 프로비저닝은 VM마다 1번만
-  하므로 바로 `up`하면 멈춘 노드가 설정이 덜 된 채로 남습니다.
+- `up` 도중 Ctrl-C로 멈췄거나 스크립트가 실패했으면 원인을 해결한 뒤 `k8slab up`을 다시 실행합니다. 프로비저닝을 끝내지 못한
+  노드는 VM을 지우고 새로 만들어 처음부터 하고, 끝난 노드는 그대로 둡니다(0.2.2부터).
 
 ### 자주 보는 안내와 오류
 
@@ -161,7 +161,7 @@ k8slab up: Default lab (Kubernetes 1.37), 4 nodes
 | `==> A newer verified configuration is available` | 기본 실습에 확인된 최신 구성이 나왔습니다. 아래 "버전 관리"를 보세요 |
 | `Note: Another program is using SSH port 60010 for cp-k8s, so k8slab uses 2200 instead.` | 다른 프로그램이 그 포트를 사용하고 있어 다른 포트로 바꿨습니다. SSH 클라이언트로 접속할 때는 바뀐 포트를 사용합니다 |
 | `Could not log in over SSH (127.0.0.1:60010) within 5m: ...` | VM이 부팅하지 못했습니다. VirtualBox 관리자에서 그 VM의 화면을 보고, `k8slab halt -f` 뒤 `k8slab up`으로 다시 시작합니다 |
-| `Guest command failed with exit code 1:` | 프로비저닝 스크립트가 실패했습니다. 화면의 마지막 출력과 `Full output:`에 나온 로그 파일을 봅니다. 원인을 해결한 뒤 `k8slab destroy -f`, `k8slab up`으로 다시 만듭니다 |
+| `Guest command failed with exit code 1:` | 프로비저닝 스크립트가 실패했습니다. 화면의 마지막 출력과 `Full output:`에 나온 로그 파일을 봅니다. 원인을 해결한 뒤 `k8slab up`을 다시 실행합니다. 실패한 노드는 새로 만들어 처음부터 합니다 |
 | ``cp-k8s: VM not found (not created). Run `k8slab up` first.`` | 이 폴더에서 아직 VM을 만들지 않았습니다 |
 | `No k8slabfile or Vagrantfile in <폴더>. Run this command in a lab folder.` | 실습 폴더가 아닌 곳에서 실행했습니다. 실습 폴더로 이동해 다시 실행합니다 |
 | `==> Note` | `up`이 끝날 때 알아 둘 점입니다. 하이퍼바이저가 켜진 PC에서 VM 안의 `reboot` 대신 `k8slab halt`, `k8slab up`을 사용하라는 안내입니다 |

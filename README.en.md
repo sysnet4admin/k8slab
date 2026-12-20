@@ -83,8 +83,8 @@ k8slab convert [--check]                  # turn the Vagrantfile in this folder 
 progress. The full script output goes to `.k8slab/logs/` in the lab folder. Set `K8SLAB_PROGRESS=plain` to print every
 line instead.
 
-If you stop `up` with Ctrl-C or a script fails, run `k8slab destroy -f` and then `k8slab up`. Each VM is provisioned only
-once, so running `up` right away leaves that node half configured.
+If you stop `up` with Ctrl-C or a script fails, fix the cause and run `k8slab up` again. A node whose provisioning did not
+finish is recreated and provisioned from the start, and finished nodes are kept (0.2.2 and later).
 
 On Windows, Windows Terminal is recommended. In the Windows 10 PowerShell and Command Prompt windows, clicking inside the
 window pauses `k8slab` until you press Esc.

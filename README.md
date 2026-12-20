@@ -1,13 +1,18 @@
 # k8slab
 
+[English](README.en.md)
+
 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버네티스 실습 환경을 만드는 도구입니다. 베이그런트(Vagrant) 없이
-실행 파일 하나로 동작하고 Windows와 macOS를 지원합니다.
+실행 파일 하나로 동작하고 Windows와 macOS를 지원합니다. 설정 파일이 없는 폴더에서 실행하면 확인된 최신 버전으로 쿠버네티스 4노드
+실습을 만듭니다(아래 "기본 실습").
 
 ```bash
-k8slab up        # vagrant up과 같은 일
+k8slab up        # vagrant up과 같은 일. 설정 파일이 없는 폴더에서는 기본 실습을 만듭니다
 k8slab halt
 k8slab destroy
 ```
+
+k8slab의 출력(진행 화면, 안내, 오류, `--help`)은 영어입니다. 자주 보는 안내는 이 문서에 한국어로 풀어 두었습니다.
 
 ## 설치
 
@@ -59,22 +64,25 @@ $env:K8SLAB_VERSION = 'v0.1.0'; irm https://k8slab.kuberneteslab.dev/install.ps1
 
 ### Windows에서 처음 실행할 때
 
+- Windows Terminal을 권합니다. Windows 10의 PowerShell 창과 명령 프롬프트 창에서도 동작하지만, 이 두 창은 안쪽을 클릭하면 글을
+  선택하는 상태가 되어 k8slab이 멈춥니다. 창 제목 맨 앞에 "선택"이 붙어 있으면 Esc를 눌러 풉니다.
 - 처음 `k8slab up`을 실행하면 VirtualBox가 호스트 전용 어댑터를 만들면서 "이 앱이 디바이스를 변경할 수 있도록 허용하시겠어요?"
   (VirtualBox Interface, Oracle America, Inc.) 창을 2번 띄웁니다. 어댑터를 만들 때와 IP를 정할 때입니다. 두 번 모두 "예"를
   누릅니다. 어댑터는 남아 있으므로 다음부터는 뜨지 않습니다.
 - Hyper-V, 가상 머신 플랫폼(WSL2), Windows 하이퍼바이저 플랫폼, 메모리 무결성 중 하나라도 켜져 있으면 Windows 하이퍼바이저가
   돌고 VirtualBox는 Hyper-V를 거쳐 VM을 실행합니다. 이때 VM이 느리고 부팅이나 프로비저닝 도중 몇 분씩 멈출 수 있습니다.
-  k8slab은 이 상태를 알아내 부팅 전에 설정마다 권장 값(꺼짐)과 지금 값을 보여 주고 그대로 진행할지 묻습니다(Enter는 진행).
-  그대로 진행하면 CPU가 여러 개인 VM은 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다립니다. 권장 상태로 바꾸려면
-  "Windows 기능 켜기/끄기"에서 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제하고(메모리 무결성은
-  Windows 보안 > 장치 보안 > 코어 격리에서 끕니다) PC를 다시 시작합니다. WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야
+  k8slab은 이 상태를 알아내 부팅 전에 `==> Check: Windows hypervisor is on` 아래에 설정마다 지금 값(Current)과 권장 값
+  (Recommended, Off)을 보여 주고 그대로 진행할지 묻습니다(`Continue anyway? [Y/n]`, Enter는 진행). 그대로 진행하면 CPU가 여러
+  개인 VM은 CPU 1개로 부팅한 뒤 늘리고 프로비저닝 연결을 15분까지 기다립니다. 권장 상태로 바꾸려면 `optionalfeatures`를 실행해
+  "Windows 기능 켜기/끄기" 창을 열고 Hyper-V, 가상 머신 플랫폼, Windows 하이퍼바이저 플랫폼의 체크를 해제한 뒤(메모리 무결성은
+  `start windowsdefender://coreisolation`으로 여는 코어 격리 화면에서 끕니다) PC를 다시 시작합니다. WSL2와 Docker Desktop은 가상 머신 플랫폼이 있어야
   동작합니다. 이 상태에서는 CPU가 2개 이상인 VM 안에서 `reboot`하지 말고 `k8slab halt` 뒤 `k8slab up`을 사용하세요. VM이 다시
   부팅하다 멈추거나 VirtualBox의 VM 프로세스가 끝나 버립니다.
 
 ## 명령
 
 실습 폴더(k8slabfile이나 Vagrantfile이 있는 폴더)에서 실행합니다. 명령과 옵션은 베이그런트와 같습니다. `vagrant`를 `k8slab`으로
-바꾸면 됩니다.
+바꾸면 됩니다. 설정 파일이 없는 폴더에서 `up`하면 아래 "기본 실습"을 만듭니다.
 
 ```bash
 k8slab up [이름...] [--no-provision]      # VM을 만들어 부팅하고 처음 1번 프로비저닝합니다
@@ -85,6 +93,8 @@ k8slab destroy [이름...] [-f]             # VM과 디스크를 지웁니다
 k8slab snapshot save [이름] <스냅숏> [-f]
 k8slab snapshot restore [이름] <스냅숏> [--no-provision] [--no-start]
 k8slab snapshot list [이름...]
+k8slab init               # 기본 실습의 k8slabfile과 스크립트만 만듭니다
+k8slab up --update        # 기본 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다
 k8slab convert            # 이 폴더의 Vagrantfile을 k8slabfile로 바꿉니다
 k8slab convert --check    # k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인합니다
 k8slab plan -f Vagrantfile --arch arm64   # Vagrantfile 해석 결과를 JSON으로 보여 줍니다(해석기 확인용)
@@ -107,9 +117,153 @@ k8slab plan -f Vagrantfile --arch arm64   # Vagrantfile 해석 결과를 JSON으
   VBoxManage hostonlyif remove "VirtualBox Host-Only Ethernet Adapter #2"
   ```
 
+### `up` 화면
+
+터미널에서 `up`하면 끝난 단계는 걸린 시간과 함께 1줄로 남습니다. 맨 아래에는 지금 단계와 그 출력의 마지막 3줄, 남은 단계, 전체
+진행률과 남은 시간이 계속 바뀝니다. 스크립트의 출력이 많아도 화면에는 이 정도만 남습니다.
+
+```text
+k8slab up: Default lab (Kubernetes 1.37), 4 nodes
+ ✓         Prepare base VM                      0s
+ ✓ cp-k8s  Create and boot VM                   18s
+ ✓ cp-k8s  Set up base environment              0s
+ ✓ cp-k8s  Install Kubernetes and containerd    32s
+ \ cp-k8s  Initialize control plane and Calico  0:21
+     [bootstrap-token] Creating the "cluster-info" ConfigMap in the "kube-p
+     [kubelet-finalize] Updating "/etc/kubernetes/kubelet.conf" to point to
+     [addons] Applied essential addon: CoreDNS
+ · cp-k8s  Add MetalLB, Gateway, NFS and more
+ · w1-k8s  Waiting (4 steps)    usually 1m
+ · w2-k8s  Waiting (4 steps)    usually 1m
+ · w3-k8s  Waiting (4 steps)    usually 1m
+ [#####---------------] 25%   1:14 elapsed, about 4m left
+```
+
+- 스크립트의 전체 출력은 실습 폴더의 `.k8slab/logs/up-<시각>.log`에 남습니다(최근 20개). 실패하면 그 단계의 마지막 출력 40줄과 로그
+  파일 위치를 보여 줍니다.
+- 남은 시간은 그 컴퓨터에서 단계마다 걸린 시간(`~/.k8slab/timings.json`)으로 어림합니다. 처음 실행하는 실습은 k8slabfile에 적힌
+  `secs`를 사용하고 그것도 없으면 지난 시간과 단계 수만 보여 줍니다.
+- 출력을 파일이나 다른 프로그램으로 보내면 지금까지처럼 모든 줄을 그대로 남깁니다. 터미널에서도 이렇게 보려면
+  `K8SLAB_PROGRESS=plain`을 지정합니다.
+- Windows Terminal과 VS Code 터미널이 아니면 `✓`, `✗` 대신 `+`, `x`로 보여 줍니다.
+- 지난 줄은 창을 위로 올려 봅니다. Windows 10의 PowerShell 창과 명령 프롬프트 창에서는 올려 둔 동안 화면이 바뀌지 않고, 단계가
+  끝나면 아래로 돌아옵니다.
+- 노드 차례가 되면 다음 노드의 VM도 미리 부팅해 둡니다. 그래서 `k8slab status`에 아직 차례가 아닌 노드가 `running`으로 보일 수
+  있습니다. Windows 하이퍼바이저가 켜진 PC에서는 미리 부팅하지 않습니다.
+- `up` 도중 Ctrl-C로 멈췄거나 스크립트가 실패했으면 `k8slab destroy -f` 뒤 `k8slab up`으로 다시 만듭니다. 프로비저닝은 VM마다 1번만
+  하므로 바로 `up`하면 멈춘 노드가 설정이 덜 된 채로 남습니다.
+
+### 자주 보는 안내와 오류
+
+| 출력 | 뜻과 할 일 |
+|---|---|
+| `==> Check: Windows hypervisor is on` | Windows 하이퍼바이저가 켜져 있습니다. 위 "Windows에서 처음 실행할 때"를 보세요. Enter를 누르면 그대로 진행합니다 |
+| `==> A newer verified configuration is available` | 기본 실습에 확인된 최신 구성이 나왔습니다. 아래 "버전 관리"를 보세요 |
+| `Note: Another program is using SSH port 60010 for cp-k8s, so k8slab uses 2200 instead.` | 다른 프로그램이 그 포트를 사용하고 있어 다른 포트로 바꿨습니다. SSH 클라이언트로 접속할 때는 바뀐 포트를 사용합니다 |
+| `Could not log in over SSH (127.0.0.1:60010) within 5m: ...` | VM이 부팅하지 못했습니다. VirtualBox 관리자에서 그 VM의 화면을 보고, `k8slab halt -f` 뒤 `k8slab up`으로 다시 시작합니다 |
+| `Guest command failed with exit code 1:` | 프로비저닝 스크립트가 실패했습니다. 화면의 마지막 출력과 `Full output:`에 나온 로그 파일을 봅니다. 원인을 해결한 뒤 `k8slab destroy -f`, `k8slab up`으로 다시 만듭니다 |
+| ``cp-k8s: VM not found (not created). Run `k8slab up` first.`` | 이 폴더에서 아직 VM을 만들지 않았습니다 |
+| `No k8slabfile or Vagrantfile in <폴더>. Run this command in a lab folder.` | 실습 폴더가 아닌 곳에서 실행했습니다. 실습 폴더로 이동해 다시 실행합니다 |
+| `==> Note` | `up`이 끝날 때 알아 둘 점입니다. 하이퍼바이저가 켜진 PC에서 VM 안의 `reboot` 대신 `k8slab halt`, `k8slab up`을 사용하라는 안내입니다 |
+
 강의 저장소 4개, 『요즘 개발자를 위한 쿠버네티스/도커』(2판) 저장소, `sysnet4admin/Research` 저장소에서 Ubuntu box를
 사용하는 Vagrantfile 45개를 모두 베이그런트와 같게 읽는지 시험합니다. 시험의 정답은 Vagrantfile을 실제 Ruby로 실행해서 만듭니다(`tools/oracle.rb`).
 45개 모두 k8slabfile로 바꿀 수 있는지도 시험합니다.
+
+## 기본 실습
+
+강의 저장소 없이 쿠버네티스를 사용해 보려면 빈 폴더에서 `k8slab up`을 실행합니다. 설정 파일(k8slabfile, Vagrantfile)이 없는
+폴더에서 `k8slab up`이나 `k8slab up default`를 실행하면 아래 내용을 보여 주고 만들지 묻습니다. `y`를 입력하면 그 폴더에
+k8slabfile과 스크립트를 만들고 바로 `up`합니다. Enter는 아니오입니다.
+
+```text
+==> Default lab (Kubernetes 1.37)
+
+    N = 3                  # Number of workers
+    k8s_minor = "1.37"     # Kubernetes (latest patch at install time)
+    ctrd_minor = "2.4"     # containerd (latest patch at install time)
+    calico_V = "3.33.1"    # Calico
+    metallb_V = "0.16.2"   # MetalLB
+    gwapi_V = "1.7.0"      # Gateway API (version NGINX Gateway Fabric needs)
+    ngf_V = "2.9.2"        # NGINX Gateway Fabric
+    metrics_V = "0.9.1"    # Metrics Server
+    csi_nfs_V = "4.13.6"   # csi-driver-nfs
+    helm_V = "4.3.3"       # Helm
+
+    The lab creates 4 VMs and uses 10 GB of memory.
+    IP: 192.168.1.10, 192.168.1.101, 192.168.1.102, 192.168.1.103
+    The lecture labs use the same IPs, so they cannot run at the same time.
+
+    The files go in this folder.
+
+Create and start the lab? [y/N]
+```
+
+컨트롤 플레인 1대(CPU 2개, 메모리 4 GB)와 워커 3대(CPU 1개, 메모리 2 GB)를 만듭니다. box를 받아 둔 상태에서 4노드
+전체가 Apple Silicon Mac(M2)에서는 약 2분 30초, Windows PC(Core i3-7100U)에서는 약 8분 걸렸습니다. 같은 Windows PC에서 Windows
+하이퍼바이저가 켜져 있으면 약 17분입니다. 패키지와 이미지를 받는 시간이 들어 있어 네트워크에 따라 달라집니다. 컨트롤 플레인이
+끝나면 워커를 기다리는 동안 먼저 접속할 수 있다고 알려 줍니다.
+
+| 구성 요소 | 내용 |
+|---|---|
+| 쿠버네티스, containerd | 마이너 버전만 정해 두고 설치할 때 그 마이너의 가장 높은 패치를 받습니다 |
+| Calico | 파드 네트워크(172.16.0.0/16) |
+| MetalLB | LoadBalancer 서비스에 192.168.1.11~192.168.1.99의 IP를 줍니다. 이 컴퓨터에서 그 IP로 바로 접속합니다 |
+| Gateway API, NGINX Gateway Fabric | `default` 네임스페이스에 Gateway `nginx-gateway`(HTTP 80번)가 있습니다 |
+| NFS, csi-driver-nfs | 기본 StorageClass `managed-nfs-storage`. 컨트롤 플레인의 `/nfs_shared/dynamic-vol`에 저장합니다 |
+| Metrics Server | `kubectl top`을 사용할 수 있습니다 |
+| Helm | 컨트롤 플레인에 설치합니다 |
+
+```bash
+k8slab ssh cp-k8s      # 컨트롤 플레인에 접속합니다
+sudo -i                # root로 바꾸면 kubectl, helm과 별칭 k를 사용할 수 있습니다
+kubectl get nodes
+```
+
+`k8slab` 명령은 실습 폴더에서 실행해야 합니다. 새 터미널을 열었으면 그 폴더로 먼저 이동합니다(홈 폴더에서 만들었으면
+`cd k8slab-default`).
+
+SSH 클라이언트로는 `127.0.0.1:60010`(워커는 60101~60103)에 vagrant 사용자(비밀번호 `vagrant`)로 접속합니다.
+
+### 파일을 만드는 곳
+
+- 빈 폴더이면 그 폴더에 만듭니다.
+- 홈 폴더, 루트 폴더, 임시 폴더이거나 다른 파일이 있는 폴더(`.git`처럼 점으로 시작하는 것은 빼고 봅니다)이면 그 안에 새 폴더
+  `k8slab-default`(있으면 `k8slab-default-2`, `k8slab-default-3`)를 만들어 둡니다. 끝나면 이동할 폴더를 알려 줍니다.
+- 그 자리에 전에 만든 기본 실습이 있으면 새로 만들지 않고 그 실습을 시작할지 묻습니다. VM 이름이 같아 2개를 함께 둘 수 없기
+  때문입니다.
+- 입력이 터미널이 아니면 묻지 못하므로 만들지 않습니다. 스크립트에서는 `k8slab init` 뒤 `k8slab up`을 실행합니다.
+- 이미 있는 파일은 덮어쓰지 않습니다.
+
+### 워커 수나 버전 바꾸기
+
+`k8slab init`은 k8slabfile과 스크립트만 만들고 VM은 만들지 않습니다. k8slabfile의 `[vars]`에서 워커 수(`N`)나 버전을 바꾼 뒤
+`k8slab up`을 실행합니다. 이 값은 VM을 만들 때 적용되므로 이미 만든 실습은 `k8slab destroy -f` 뒤 `k8slab up`합니다. 버전을 바꾸면
+확인하지 않은 조합이 됩니다.
+
+### 버전 관리
+
+k8slab은 기본 실습의 파일을 `https://k8slab.kuberneteslab.dev/labs/default/`(이 저장소의 `labs/default/`)에서 받습니다. 구성
+요소에 신규 버전이 나오면 4노드로 확인한 뒤 이 파일을 올립니다. 그래서 k8slab을 다시 설치하지 않아도 새로 만드는 실습은 확인된 최신
+구성이 됩니다. 받지 못하면 k8slab에 들어 있는 구성(그 k8slab 버전을 릴리스할 때의 것)을 사용하고 그렇다고 알려 줍니다.
+
+이미 만든 실습의 파일은 저절로 바뀌지 않습니다. 그 폴더에서 VM을 새로 만들 때 확인된 최신 구성이 다르면 아래처럼 1번 묻습니다.
+`n`이면 지금 구성으로 만들고 같은 구성으로는 다시 묻지 않습니다. 이미 있는 VM을 부팅할 때는 묻지 않습니다.
+
+```text
+==> A newer verified configuration is available
+
+    Name        This lab   Latest
+    k8s_minor   1.36       1.37
+    calico_V    3.32.0     3.33.1
+
+    Rebuilding updates the files in this folder and keeps the worker count (N).
+    The current files are kept in .k8slab/backup-20261214-103430/.
+
+Rebuild with the latest configuration? [y/N]
+```
+
+나중에 바꾸려면 `k8slab destroy -f` 뒤 `k8slab up --update`를 실행합니다.
 
 ## k8slabfile
 
@@ -183,6 +337,7 @@ provision = [
 | `box_url` | box를 받는 주소 |
 | `box_version` | box 버전. 없으면 최신 버전입니다 |
 | `group` | VirtualBox 그룹. `/`로 시작합니다 |
+| `title` | `up` 화면의 첫 줄에 보일 실습 이름. 값 참조를 사용할 수 있습니다 |
 
 `[[node]]` 1개가 VM 1대입니다. `count`가 있으면 같은 설정으로 VM을 그 수만큼 만듭니다. 적힌 순서대로 만들고 프로비저닝합니다.
 
@@ -196,6 +351,7 @@ provision = [
 | `ip` | 호스트 전용 네트워크의 고정 IP |
 | `ssh_port` | 게스트 22번으로 연결되는 호스트 포트. 없으면 2222번부터 빈 포트를 찾습니다. 다른 프로그램이 사용하고 있으면 빈 포트로 바꾸고 알립니다 |
 | `provision` | 프로비저닝 목록. 적힌 순서대로 실행합니다 |
+| `note` | 이 노드가 끝났는데 다른 노드가 남아 있으면 `up` 화면에 보여 줄 안내 |
 
 숫자 칸(`count`, `cpus`, `memory`, `ssh_port`)에 `"6010{i}"`처럼 문자열을 지정하면 값을 넣은 뒤 숫자로 읽습니다.
 
@@ -204,6 +360,9 @@ provision = [
 - `{ script = "파일", args = [...], env = { 이름 = "값" } }`: 셸 스크립트를 root로 실행합니다. `args`와 `env`는 없어도 됩니다
 - `{ inline = "명령" }`: 셸 명령을 root로 실행합니다
 - `{ copy = "파일", to = "게스트 경로" }`: 파일을 게스트로 복사합니다
+
+모든 항목에 `title`(`up` 화면에 스크립트 이름 대신 보일 제목)과 `secs`(보통 걸리는 초. 남은 시간을 어림할 때 사용합니다)를 적을 수
+있습니다. `title`, `secs`, `note`는 실습 환경에 영향을 주지 않으므로 `convert --check`가 비교하지 않습니다.
 
 모르는 키가 있으면 오타일 수 있으므로 오류로 알립니다.
 

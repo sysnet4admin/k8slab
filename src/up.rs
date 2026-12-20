@@ -507,13 +507,38 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         .unwrap_or_default();
     let mut state = State::load(dir)?;
     let mut found: Vec<(&Node, String, Option<VmInfo>)> = Vec::new();
+    let mut recreated: Vec<&str> = Vec::new();
     for node in nodes.iter().copied() {
         let vm_name = node
             .vm_name
             .clone()
             .unwrap_or_else(|| default_vm_name(&folder, &node.name));
-        let info = find_vm(env, dir, &mut state, node, &vm_name)?;
+        let unfinished = state
+            .nodes
+            .get(&node.name)
+            .is_some_and(|s| s.provision == Provision::Started);
+        let info = find_vm(env, dir, &mut state, node, &vm_name, !opts.no_provision)?;
+        if unfinished && info.is_none() {
+            recreated.push(&node.name);
+        }
         found.push((node, vm_name, info));
+    }
+    // 다시 만든 노드보다 뒤에 있는데 이미 프로비저닝을 마친 노드(이름을 골라 `up`한 경우)는 옛 VM을 보고 설정했을 수 있다
+    for r in &recreated {
+        let at = lab.nodes.iter().position(|n| n.name == *r).unwrap_or(0);
+        for n in &lab.nodes[at + 1..] {
+            if state
+                .nodes
+                .get(&n.name)
+                .is_some_and(|s| s.provision == Provision::Done)
+            {
+                env.ui.note(&format!(
+                    "==> {}: Provisioned before {r} was recreated. If it does not work, run `k8slab destroy -f {}`, \
+                     then run `k8slab up` again.",
+                    n.name, n.name
+                ));
+            }
+        }
     }
 
     // 부팅할 VM이 있으면 네트워크와 box를 건드리기 전에 Windows 하이퍼바이저 설정을 보여 주고 묻는다
@@ -896,23 +921,32 @@ fn run_provision(
     set(state, Provision::Done)
 }
 
-/// 노드의 VM을 찾는다(`docs/up.md`의 "노드 상태"). 없으면 None(새로 만든다)
+/// 노드의 VM을 찾는다(`docs/up.md`의 "노드 상태"). 없으면 None(새로 만든다). `redo`이면 지난번 프로비저닝을 끝내지
+/// 못한 VM(Ctrl-C로 멈췄거나 스크립트가 실패했다)은 지우고 None을 돌려준다. 어디까지 했는지 알 수 없어 처음부터 다시 한다
 fn find_vm<R: Runner>(
     env: &Env<R>,
     dir: &Path,
     state: &mut State,
     node: &Node,
     vm_name: &str,
+    redo: bool,
 ) -> Result<Option<VmInfo>, String> {
     if let Some(s) = state.nodes.get(&node.name).cloned() {
         if !s.uuid.is_empty() {
-            if let Some(info) = env.vbox.info(&s.uuid)? {
-                return Ok(Some(info));
+            match env.vbox.info(&s.uuid)? {
+                Some(info) if redo && s.provision == Provision::Started => {
+                    env.ui.note(&format!(
+                        "==> {}: Provisioning did not finish last time, recreating the VM",
+                        node.name
+                    ));
+                    remove_vm(env, &info)?;
+                }
+                Some(info) => return Ok(Some(info)),
+                None => env.ui.note(&format!(
+                    "==> {}: Recorded VM no longer exists (deleted outside k8slab), creating it again",
+                    node.name
+                )),
             }
-            env.ui.note(&format!(
-                "==> {}: Recorded VM no longer exists (deleted outside k8slab), creating it again",
-                node.name
-            ));
         } else if let Some(info) = env.vbox.info(&s.vm)? {
             // 복제한 뒤 UUID를 적기 전에 중단된 경우: 그 VM을 이어받는다
             state.nodes.insert(
@@ -935,6 +969,16 @@ fn find_vm<R: Runner>(
         ));
     }
     Ok(None)
+}
+
+/// VM을 끄고 디스크와 함께 지운다
+fn remove_vm<R: Runner>(env: &Env<R>, info: &VmInfo) -> Result<(), String> {
+    match info.state {
+        VmState::PowerOff | VmState::Aborted => {}
+        VmState::Saved => env.vbox.discard_state(&info.uuid)?,
+        _ => env.vbox.poweroff(&info.uuid)?,
+    }
+    env.vbox.delete(&info.uuid)
 }
 
 /// 기본 VM에서 연결 복제하고 NIC1 MAC을 box 값으로 맞춘다(베이그런트 `action/match_mac_address.rb`, VM을 만들 때 1번)
@@ -1297,7 +1341,7 @@ provision = [{ script = "a.sh" }]
     }
 
     #[test]
-    fn failed_provision_stops_and_is_not_repeated() {
+    fn failed_provision_stops_and_recreates_the_vm_next_time() {
         let (roots, dir) = setup_prov("provfail");
         let fake = Fake::default();
         let log = GuestLog::default();
@@ -1324,22 +1368,69 @@ provision = [{ script = "a.sh" }]
         // 실패한 단계라고 화면에 남긴다
         assert_eq!(log.printed.borrow().last().unwrap(), "fail");
 
-        // 다시 up: 실행 중인 컨트롤 플레인은 다시 프로비저닝하지 않고 워커로 넘어간다
+        // 다시 up: 프로비저닝을 끝내지 못한 컨트롤 플레인은 어디까지 했는지 알 수 없으므로 VM을 지우고 처음부터 한다
         *log.fail.borrow_mut() = None;
         log.clear();
         up(&e, &dir, &lab, &Options::default()).unwrap();
-        assert_eq!(
+        assert!(log
+            .printed
+            .borrow()
+            .iter()
+            .any(|l| l == "==> cp: Provisioning did not finish last time, recreating the VM"));
+        let pos = |s: &str| {
+            fake.log
+                .borrow()
+                .iter()
+                .rposition(|l| l.contains(s))
+                .unwrap()
+        };
+        assert!(
+            pos("controlvm uuid-cp(prov) poweroff") < pos("unregistervm uuid-cp(prov) --delete")
+        );
+        assert!(pos("unregistervm uuid-cp(prov) --delete") < pos("--name cp(prov)"));
+        assert!(
             log.sent
                 .borrow()
                 .iter()
                 .filter(|(p, _)| *p == 60010)
-                .count(),
-            0
+                .count()
+                > 0
         );
+        assert_eq!(provision_of(&dir, "cp"), Provision::Done);
         assert_eq!(provision_of(&dir, "w1"), Provision::Done);
         // 꺼 둔 워커는 다시 부팅하며 게스트 설정을 하고 표시를 지운다
         assert_eq!(log.count("hostnamectl set-hostname 'w1-k8s'"), 1);
         assert!(!State::load(&dir).unwrap().nodes["w1"].early);
+    }
+
+    #[test]
+    fn warns_about_nodes_provisioned_before_a_recreated_one() {
+        let (roots, dir) = setup_prov("provwarn");
+        let fake = Fake::default();
+        let log = GuestLog::default();
+        *log.fail.borrow_mut() = Some("/tmp/vagrant-shell \"1.35.0\"");
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(PROV_LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap_err();
+        // 워커만 골라 올리면 컨트롤 플레인은 그대로 두고 워커를 프로비저닝한다
+        *log.fail.borrow_mut() = None;
+        let only_w1 = Options {
+            names: vec!["w1".into()],
+            ..Options::default()
+        };
+        up(&e, &dir, &lab, &only_w1).unwrap();
+        assert_eq!(provision_of(&dir, "cp"), Provision::Started);
+        assert_eq!(provision_of(&dir, "w1"), Provision::Done);
+        // 컨트롤 플레인을 다시 만들면 그보다 먼저 설정한 워커를 알린다
+        log.clear();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(
+            log.printed.borrow().iter().any(|l| l
+                == "==> w1: Provisioned before cp was recreated. If it does not work, run \
+                    `k8slab destroy -f w1`, then run `k8slab up` again."),
+            "{:?}",
+            log.printed.borrow()
+        );
     }
 
     #[test]

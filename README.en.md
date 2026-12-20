@@ -1,0 +1,96 @@
+# k8slab
+
+[한국어](README.md)
+
+k8slab builds Kubernetes labs on VirtualBox. It reads the Vagrantfiles of the sysnet4admin Kubernetes lectures and books as
+they are, so you do not need Vagrant. It is a single executable for Windows and macOS. In a folder without a config file,
+`k8slab up` builds a 4-node Kubernetes lab with the latest verified versions.
+
+```bash
+k8slab up        # same as vagrant up; in a folder without a config file it builds the default lab
+k8slab halt
+k8slab destroy
+```
+
+The full documentation (k8slabfile format, converting Vagrantfiles, Windows notes) is in Korean in [README.md](README.md).
+
+## Install
+
+VirtualBox 7.1 or later is required. Vagrant is not.
+
+```bash
+# macOS (Terminal)
+curl -fsSL https://k8slab.kuberneteslab.dev/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://k8slab.kuberneteslab.dev/install.ps1 | iex
+```
+
+The installer puts the executable in `~/.k8slab/bin` (`%USERPROFILE%\.k8slab\bin` on Windows) and adds it to PATH. It does
+not need administrator rights. Open a new terminal to use `k8slab`. Run the same command again to update. To install a
+specific version, set `K8SLAB_VERSION` (for example `K8SLAB_VERSION=v0.1.2`).
+
+The executables are not code-signed. The install command is not blocked, but a file downloaded with a browser can be:
+on Windows choose "More info" and "Run" in the SmartScreen window, on macOS run
+`xattr -d com.apple.quarantine <folder>/k8slab`.
+
+## Quick start
+
+Default lab: run `k8slab up` in an empty folder and answer `y`.
+
+```bash
+mkdir my-lab && cd my-lab
+k8slab up              # 1 control plane and 3 workers, 10 GB of memory
+k8slab ssh cp-k8s
+sudo -i
+kubectl get nodes
+```
+
+Run `k8slab` commands in the lab folder. If you open a new terminal, go to that folder first.
+
+With the box already downloaded, it took about 2.5 minutes on an Apple Silicon Mac (M2) and about 8 minutes on a Windows PC
+(Core i3-7100U), or about 17 minutes on the same PC with the Windows hypervisor on. The lab has Calico, MetalLB (LoadBalancer IPs 192.168.1.11 to
+192.168.1.99, reachable from your computer), Gateway API with NGINX Gateway Fabric, an NFS StorageClass, Metrics Server and
+Helm. Kubernetes and containerd get the newest patch of the minor version at install time. The default lab uses the same
+IPs as the lecture labs, so do not run both at the same time.
+
+Lecture labs: in a folder with a Vagrantfile, run `k8slab` where the lecture says `vagrant`.
+
+```bash
+cd _Lecture_k8s_starter.kit/ch2/2.4
+k8slab up
+```
+
+## Commands
+
+```bash
+k8slab up [name...] [--no-provision]      # create, boot and provision the VMs (provisioning runs once)
+k8slab up --update                        # default lab: switch to the latest verified configuration, then create
+k8slab init                               # write the default lab's k8slabfile and scripts without creating VMs
+k8slab status [name...]
+k8slab ssh <name> [-c "command"]
+k8slab halt [name...] [-f]
+k8slab destroy [name...] [-f]
+k8slab snapshot save [name] <snapshot> [-f]
+k8slab snapshot restore [name] <snapshot> [--no-provision] [--no-start]
+k8slab snapshot list [name...]
+k8slab convert [--check]                  # turn the Vagrantfile in this folder into a k8slabfile
+```
+
+`up` shows each finished step with its time and, at the bottom, the current step, its last 3 output lines and the overall
+progress. The full script output goes to `.k8slab/logs/` in the lab folder. Set `K8SLAB_PROGRESS=plain` to print every
+line instead.
+
+If you stop `up` with Ctrl-C or a script fails, run `k8slab destroy -f` and then `k8slab up`. Each VM is provisioned only
+once, so running `up` right away leaves that node half configured.
+
+On Windows, Windows Terminal is recommended. In the Windows 10 PowerShell and Command Prompt windows, clicking inside the
+window pauses `k8slab` until you press Esc.
+
+## Supported
+
+- Box: `sysnet4admin/Ubuntu-k8s`
+- Hypervisor: VirtualBox 7.1 or later
+- Host: Windows, macOS (Apple Silicon, Intel)

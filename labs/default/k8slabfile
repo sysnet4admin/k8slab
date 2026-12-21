@@ -38,8 +38,11 @@ provision = [
   { script = "extra_k8s_pkgs.sh", args = ["{helm_V}", "{metallb_V}", "{gwapi_V}", "{ngf_V}", "{metrics_V}", "{csi_nfs_V}"], title = "Add MetalLB, Gateway, NFS and more", secs = 10 },
 ]
 note = """
-The cluster is ready. While the workers join, you can log in from another terminal:
-  k8slab ssh cp-k8s"""
+You can start using the cluster now
+The control plane is ready. The workers keep joining in the
+background. Open another terminal and run:
+  k8slab ssh cp-k8s
+  sudo kubectl get nodes"""
 
 #==============#
 # Worker Nodes #

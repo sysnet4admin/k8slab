@@ -968,6 +968,79 @@ fn enable_ansi() -> bool {
     true
 }
 
+/// Windows 기본 콘솔의 빠른 편집 모드를 비활성화한 동안의 표시. 사라질 때 원래 설정으로 되돌린다(`pause_quick_edit`)
+#[must_use]
+pub struct QuickEditPaused(());
+
+impl Drop for QuickEditPaused {
+    fn drop(&mut self) {
+        quick_edit::restore();
+    }
+}
+
+/// 명령이 도는 동안 Windows 기본 콘솔(conhost)의 빠른 편집 모드를 비활성화한다. 활성화돼 있으면 창을 클릭하는 순간 선택 상태가 되어
+/// 출력이 멈추고 `up`과 `halt`가 Esc를 누를 때까지 멈춘다(2026-12-20 Windows PC에서 확인). 돌려받은 값이 사라질 때와 Ctrl-C로 끝날 때
+/// 되돌린다. 콘솔 설정은 프로세스가 끝나도 그 창에 남기 때문이다. 입력이 콘솔이 아니거나 이미 꺼져 있으면 아무것도 하지 않는다
+pub fn pause_quick_edit() -> Option<QuickEditPaused> {
+    quick_edit::pause().then(|| QuickEditPaused(()))
+}
+
+#[cfg(windows)]
+mod quick_edit {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::System::Console::{
+        GetConsoleMode, GetStdHandle, SetConsoleCtrlHandler, SetConsoleMode, ENABLE_EXTENDED_FLAGS,
+        ENABLE_QUICK_EDIT_MODE, STD_INPUT_HANDLE,
+    };
+
+    /// 되돌릴 원래 입력 모드. 되돌릴 것이 없으면 `NONE`
+    const NONE: u32 = u32::MAX;
+    static SAVED: AtomicU32 = AtomicU32::new(NONE);
+
+    pub fn pause() -> bool {
+        unsafe {
+            let h = GetStdHandle(STD_INPUT_HANDLE);
+            let mut mode = 0;
+            // 입력이 콘솔이 아니면(파이프, 파일) 실패한다
+            if GetConsoleMode(h, &mut mode) == 0 || mode & ENABLE_QUICK_EDIT_MODE == 0 {
+                return false;
+            }
+            SAVED.store(mode, Ordering::SeqCst);
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
+            // 빠른 편집 모드는 ENABLE_EXTENDED_FLAGS가 함께 있어야 바뀐다
+            if SetConsoleMode(h, (mode | ENABLE_EXTENDED_FLAGS) & !ENABLE_QUICK_EDIT_MODE) == 0 {
+                SAVED.store(NONE, Ordering::SeqCst);
+                return false;
+            }
+            true
+        }
+    }
+
+    pub fn restore() {
+        let mode = SAVED.swap(NONE, Ordering::SeqCst);
+        if mode != NONE {
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), mode | ENABLE_EXTENDED_FLAGS);
+            }
+        }
+    }
+
+    /// Ctrl-C, Ctrl-Break, 창 닫기: 설정을 되돌리고 다음 처리기로 넘긴다. 기본 처리기가 프로세스를 끝내므로 지금처럼 바로 끝난다
+    unsafe extern "system" fn on_ctrl(_: u32) -> windows_sys::core::BOOL {
+        restore();
+        0
+    }
+}
+
+#[cfg(not(windows))]
+mod quick_edit {
+    pub fn pause() -> bool {
+        false
+    }
+
+    pub fn restore() {}
+}
+
 /// 커서나 그 위 `lines`줄(다시 그리는 줄)이 보이는 창 밖에 있는지
 fn outside(v: View, lines: usize) -> bool {
     v.cursor > v.top + v.height - 1 || v.cursor - (lines as i32) < v.top

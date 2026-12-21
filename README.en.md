@@ -87,7 +87,8 @@ If you stop `up` with Ctrl-C or a script fails, fix the cause and run `k8slab up
 finish is recreated and provisioned from the start, and finished nodes are kept (0.2.2 and later).
 
 On Windows, Windows Terminal is recommended. In the Windows 10 PowerShell and Command Prompt windows, clicking inside the
-window pauses `k8slab` until you press Esc.
+window normally pauses the running program. k8slab turns this off while `up`, `halt` and `snapshot restore` run (0.2.4 and
+later), so you cannot select text with the mouse until they finish.
 
 ## Supported
 

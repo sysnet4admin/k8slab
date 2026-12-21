@@ -805,13 +805,14 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 node.name
             ));
         }
-        // 기다리는 동안 먼저 사용할 수 있으면 알린다(컨트롤 플레인이 끝나고 워커가 남았을 때)
+        // 기다리는 동안 먼저 사용할 수 있으면 알린다(컨트롤 플레인이 끝나고 워커가 남았을 때). 이번에 프로비저닝한 노드만
+        // 알린다. 다시 켤 때는 부팅 직후라 API 서버가 아직 뜨는 중이기 때문이다
         let left = todos[k + 1..]
             .iter()
             .any(|t| t.boot.is_some() || !t.provision.is_empty());
-        if let (true, Some(n)) = (left, &node.view.0.note) {
-            for l in n.lines() {
-                env.ui.note(&format!("   {l}"));
+        if let (true, true, Some(n)) = (left, provision_now, &node.view.0.note) {
+            for l in note_lines(n, dir) {
+                env.ui.note(&l);
             }
         }
         // 이 노드를 마쳤다. 미리 켠 VM은 다음 차례에 사용한다
@@ -825,6 +826,52 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         env.ui.note(&reboot_notice(&hot_added));
     }
     Ok(())
+}
+
+/// `[[node]]`의 `note`를 화면 줄로 만든다. 끝의 `==> Note`(`reboot_notice`)와 같은 모양이다: 앞뒤와 제목 뒤에 빈 줄, 첫 줄은
+/// `==>` 제목, 들여 쓰지 않은 줄은 설명(4칸), 들여 쓴 줄은 실행할 명령(6칸, 앞에 빈 줄). 다른 터미널은 보통 홈 폴더에서 열리므로
+/// 첫 명령 앞에 실습 폴더로 가는 `cd`를 넣는다. 경로에 공백이 있으면 따옴표로 감싼다
+fn note_lines(note: &str, dir: &Path) -> Vec<String> {
+    let mut lines = note.lines().skip_while(|l| l.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return Vec::new();
+    };
+    let d = std::path::absolute(dir)
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .display()
+        .to_string();
+    let d = match d.contains(char::is_whitespace) {
+        true => format!("\"{d}\""),
+        false => d,
+    };
+    let mut out = vec![
+        String::new(),
+        format!("==> {}", first.trim()),
+        String::new(),
+    ];
+    let mut commands = false;
+    for l in lines {
+        if l.trim().is_empty() {
+            if out.last().is_some_and(|x| !x.is_empty()) {
+                out.push(String::new());
+            }
+        } else if l.starts_with(char::is_whitespace) {
+            if !commands {
+                commands = true;
+                if out.last().is_some_and(|x| !x.is_empty()) {
+                    out.push(String::new());
+                }
+                out.push(format!("      cd {d}"));
+            }
+            out.push(format!("      {}", l.trim()));
+        } else {
+            out.push(format!("    {}", l.trim_end()));
+        }
+    }
+    if out.last().is_some_and(|x| !x.is_empty()) {
+        out.push(String::new());
+    }
+    out
 }
 
 /// Windows 하이퍼바이저가 켜진 PC에서 CPU를 부팅 뒤에 꽂은 VM은 게스트가 스스로 재부팅하면 CPU가 모두 꽂힌 채 부팅해 멈추거나
@@ -1336,8 +1383,12 @@ provision = [{ script = "a.sh" }]
                     || l.starts_with("finish")
                     || l.contains("들어가 볼")
                     || l.contains("k8slab ssh cp")
+                    || l.trim_start().starts_with("cd ")
+                    || l.is_empty()
             })
             .collect();
+        // 안내는 앞뒤와 제목 뒤에 빈 줄을 두고, 첫 줄은 `==>`, 명령 앞에 실습 폴더로 가는 `cd`가 들어간다
+        let cd = format!("      cd {}", dir.display());
         assert_eq!(
             steps,
             [
@@ -1350,8 +1401,12 @@ provision = [{ script = "a.sh" }]
                 "< cp: 준비",
                 "> cp: b.sh",
                 "< cp: b.sh",
-                "   들어가 볼 수 있습니다",
-                "     k8slab ssh cp",
+                "",
+                "==> 들어가 볼 수 있습니다",
+                "",
+                cd.as_str(),
+                "      k8slab ssh cp",
+                "",
                 "> w1: Create and boot VM",
                 "< w1: Create and boot VM",
                 "> w1: a.sh",
@@ -1372,6 +1427,65 @@ provision = [{ script = "a.sh" }]
         assert!(
             p.iter().any(|l| l == "==> cp: VM is already running"),
             "{p:?}"
+        );
+        drop(p);
+        log.printed.borrow_mut().clear();
+        // VM을 종료한 뒤 다시 실행하면 부팅만 한다. cp 부팅 직후에는 API 서버가 아직 뜨는 중이므로 안내를 보이지 않는다
+        let vms: Vec<String> = fake.vms.borrow().keys().cloned().collect();
+        for n in vms {
+            fake.set_state(&n, "poweroff");
+        }
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let p = log.printed.borrow();
+        assert!(p.iter().any(|l| l.starts_with("< cp: ")), "{p:?}");
+        assert!(!p.iter().any(|l| l.contains("들어가 볼")), "{p:?}");
+    }
+
+    #[test]
+    fn note_starts_with_an_arrow_and_tells_the_folder() {
+        // 기본 실습의 안내 그대로
+        let k8slabfile = include_str!("../labs/default/k8slabfile");
+        let note = k8slabfile
+            .split("note = \"\"\"")
+            .nth(1)
+            .and_then(|s| s.split("\"\"\"").next())
+            .expect("the default lab has a note");
+        // 절대 경로의 모양은 운영체제마다 다르다(Windows는 드라이브 문자가 붙는다)
+        let shown = |p: &str| std::path::absolute(p).unwrap().display().to_string();
+        let lines = note_lines(note, Path::new("/home/u/k8slab-default"));
+        let cd = format!("      cd {}", shown("/home/u/k8slab-default"));
+        assert_eq!(
+            lines,
+            [
+                "",
+                "==> You can start using the cluster now",
+                "",
+                "    The control plane is ready. The workers keep joining in the",
+                "    background. Open another terminal and run:",
+                "",
+                cd.as_str(),
+                "      k8slab ssh cp-k8s",
+                "      sudo kubectl get nodes",
+                "",
+            ]
+        );
+        // 80칸 안에 들어간다(경로 줄은 실습 폴더에 따라 다르다)
+        assert!(lines
+            .iter()
+            .filter(|l| !l.contains(" cd "))
+            .all(|l| l.chars().count() <= 80));
+        // 공백이 있는 경로는 따옴표로 감싼다. 첫 줄 앞의 빈 줄은 건너뛴다. 설명이 없어도 명령 앞에는 빈 줄을 둔다
+        let lines = note_lines("\nready\n  k8slab ssh cp", Path::new("/home/a b/lab"));
+        let cd = format!("      cd \"{}\"", shown("/home/a b/lab"));
+        assert_eq!(
+            lines,
+            ["", "==> ready", "", cd.as_str(), "      k8slab ssh cp", ""]
+        );
+        // 명령이 없으면 `cd`도 넣지 않는다
+        let lines = note_lines("Heads up\nThe workers are slow.", Path::new("/lab"));
+        assert_eq!(
+            lines,
+            ["", "==> Heads up", "", "    The workers are slow.", ""]
         );
     }
 

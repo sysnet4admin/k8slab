@@ -319,6 +319,14 @@ fn yes(question: &str) -> Result<bool, String> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // 오래 걸리고 화면을 다시 그리는 명령 동안 Windows 기본 콘솔의 빠른 편집 모드를 비활성화하고 끝나면 되돌린다
+    // (`progress::pause_quick_edit`). `snapshot restore`는 끝에 `up`을 한다
+    let _quick_edit = match &cli.cmd {
+        Cmd::Up { .. } | Cmd::Halt { .. } | Cmd::Snapshot(Snap::Restore { .. }) => {
+            progress::pause_quick_edit()
+        }
+        _ => None,
+    };
     match cli.cmd {
         Cmd::Up {
             names,

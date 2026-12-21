@@ -10,7 +10,7 @@ calico_V = "3.33.1"    # Calico
 metallb_V = "0.16.2"   # MetalLB
 gwapi_V = "1.7.0"      # Gateway API (version NGINX Gateway Fabric needs)
 ngf_V = "2.9.2"        # NGINX Gateway Fabric
-metrics_V = "0.9.1"    # Metrics Server
+metrics_V = "0.9.2"    # Metrics Server
 csi_nfs_V = "4.13.6"   # csi-driver-nfs
 helm_V = "4.3.3"       # Helm
 

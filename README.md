@@ -159,6 +159,7 @@ k8slab up: Default lab (Kubernetes 1.37), 4 nodes
 |---|---|
 | `==> Check: Windows hypervisor is on` | Windows 하이퍼바이저가 켜져 있습니다. 위 "Windows에서 처음 실행할 때"를 보세요. Enter를 누르면 그대로 진행합니다 |
 | `==> A newer verified configuration is available` | 기본 실습에 확인된 최신 구성이 나왔습니다. 아래 "버전 관리"를 보세요 |
+| `==> Widened host-only network vagrantnet-vbox1 to 192.168.1.1-192.168.1.254` | 베이그런트나 이전 k8slab이 만든 호스트 전용 네트워크의 DHCP 범위가 비어 있어 넓혔습니다. macOS 27.3은 이런 망을 띄우지 않습니다. 베이그런트도 넓힌 망을 그대로 사용합니다 |
 | `Note: Another program is using SSH port 60010 for cp-k8s, so k8slab uses 2200 instead.` | 다른 프로그램이 그 포트를 사용하고 있어 다른 포트로 바꿨습니다. SSH 클라이언트로 접속할 때는 바뀐 포트를 사용합니다 |
 | `Could not log in over SSH (127.0.0.1:60010) within 5m: ...` | VM이 부팅하지 못했습니다. VirtualBox 관리자에서 그 VM의 화면을 보고, `k8slab halt -f` 뒤 `k8slab up`으로 다시 시작합니다 |
 | `Guest command failed with exit code 1:` | 프로비저닝 스크립트가 실패했습니다. 화면의 마지막 출력과 `Full output:`에 나온 로그 파일을 봅니다. 원인을 해결한 뒤 `k8slab up`을 다시 실행합니다. 실패한 노드는 새로 만들어 처음부터 합니다 |

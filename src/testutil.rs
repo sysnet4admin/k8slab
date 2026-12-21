@@ -30,6 +30,8 @@ pub(crate) struct Fake {
     pub(crate) hostonlynets: RefCell<String>,
     pub(crate) hostonlyifs: RefCell<String>,
     pub(crate) bridged: RefCell<String>,
+    /// VM 이름 → NIC2가 연결된 호스트 전용 네트워크. showvminfo의 `hostonly-network2`로 나온다
+    pub(crate) vm_nets: RefCell<HashMap<String, String>>,
     pub(crate) fail_clone: bool,
     pub(crate) fail_ipconfig: bool,
     /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
@@ -126,6 +128,9 @@ impl Runner for &Fake {
                     );
                     for (k, (_, r)) in v.rules.iter().enumerate() {
                         s += &format!("Forwarding({k})=\"{r}\"\n");
+                    }
+                    if let Some(net) = self.vm_nets.borrow().get(&n) {
+                        s += &format!("nic2=\"hostonlynetwork\"\nhostonly-network2=\"{net}\"\n");
                     }
                     ok(&s)
                 }

@@ -181,6 +181,8 @@ pub struct VmInfo {
     pub cfg: Option<PathBuf>,
     /// 최대 CPU 수(`cpus`). CPU 핫플러그가 켜져 있으면 꽂힌 CPU 수와 다를 수 있다
     pub cpus: Option<u32>,
+    /// NIC가 연결된 macOS 호스트 전용 네트워크 이름(`hostonly-network<N>`)
+    pub host_only_nets: Vec<String>,
 }
 
 /// VM의 CPU 핫플러그가 켜져 있는지. `showvminfo`에는 나오지 않아 설정 파일(`<CPU count="2" hotplug="true">`)에서 읽는다.
@@ -201,8 +203,29 @@ fn cfg_cpu_hotplug(cfg: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostOnly {
     pub name: String,
+    /// macOS 망은 하한(`LowerIP`), Windows 어댑터는 호스트 IP
     pub ip: Ipv4Addr,
     pub mask: Ipv4Addr,
+    /// macOS 망의 상한(`UpperIP`). Windows 어댑터에는 없다
+    pub upper: Option<Ipv4Addr>,
+}
+
+impl HostOnly {
+    /// macOS 망에 DHCP로 줄 주소가 있는지. vmnet은 하한을 호스트 주소로(하한이 네트워크 주소이면 그다음 주소) 사용하고 그 뒤부터
+    /// 상한까지를 DHCP 범위로 사용한다(`vmnet.h`의 `vmnet_start_address_key`). macOS 27.3은 이 범위가 비면 망을 띄우지 못하고
+    /// VirtualBox는 1분을 기다린 뒤 `vmnet_start_interface returned 1001`로 VM을 켜지 못한다. 상한이 없으면(Windows) true
+    pub fn has_dhcp_range(&self) -> bool {
+        let Some(upper) = self.upper else {
+            return true;
+        };
+        let lower = u32::from(self.ip);
+        let host = if lower == lower & u32::from(self.mask) {
+            lower.saturating_add(1)
+        } else {
+            lower
+        };
+        u32::from(upper) > host
+    }
 }
 
 /// 호스트의 실제 네트워크(`list bridgedifs`)
@@ -282,9 +305,10 @@ impl<R: Runner> Vbox<R> {
         Ok(parse_bridged(&self.must(&["list", "bridgedifs"])?))
     }
 
-    /// macOS: 호스트 전용 네트워크를 만든다. 베이그런트처럼 하한과 상한을 대역의 첫 주소로 준다(`driver/version_7_0.rb`)
+    /// macOS: 호스트 전용 네트워크를 하한 `.1`, 상한 `.254`로 만든다(`HostOnly::has_dhcp_range`). 베이그런트는 하한과 상한을
+    /// 모두 대역의 첫 주소로 주는데(`driver/version_7_0.rb`) macOS 27.3에서는 그 망으로 VM이 켜지지 않는다
     pub fn create_host_only_net(&self, name: &str, network: Ipv4Addr) -> Result<(), String> {
-        let net = network.to_string();
+        let (lower, upper) = host_only_range(network);
         self.must(&[
             "hostonlynet",
             "add",
@@ -293,10 +317,26 @@ impl<R: Runner> Vbox<R> {
             "--netmask",
             "255.255.255.0",
             "--lower-ip",
-            &net,
+            &lower,
             "--upper-ip",
-            &net,
+            &upper,
             "--enable",
+        ])
+        .map(|_| ())
+    }
+
+    /// macOS: 이미 있는 호스트 전용 네트워크의 범위를 하한 `.1`, 상한 `.254`로 바꾼다
+    pub fn set_host_only_range(&self, name: &str, network: Ipv4Addr) -> Result<(), String> {
+        let (lower, upper) = host_only_range(network);
+        self.must(&[
+            "hostonlynet",
+            "modify",
+            "--name",
+            name,
+            "--lower-ip",
+            &lower,
+            "--upper-ip",
+            &upper,
         ])
         .map(|_| ())
     }
@@ -534,6 +574,7 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
             dir: None,
             cfg: None,
             cpus: None,
+            host_only_nets: Vec::new(),
         });
     }
     let state = match get("VMState")?.as_str() {
@@ -564,6 +605,12 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
         .get("CfgFile")
         .map(|f| PathBuf::from(f.replace("\\\\", "\\")));
     let dir = cfg.as_ref().and_then(|f| f.parent().map(Path::to_path_buf));
+    let mut host_only_nets: Vec<String> = m
+        .iter()
+        .filter(|(k, _)| k.starts_with("hostonly-network"))
+        .map(|(_, v)| v.clone())
+        .collect();
+    host_only_nets.sort();
     Ok(VmInfo {
         name: get("name")?,
         uuid: get("UUID")?,
@@ -572,6 +619,7 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
         dir,
         cfg,
         cpus: m.get("cpus").and_then(|c| c.parse().ok()),
+        host_only_nets,
     })
 }
 
@@ -598,6 +646,15 @@ fn ipv4(m: &HashMap<String, String>, k: &str) -> Option<Ipv4Addr> {
     m.get(k)?.parse().ok()
 }
 
+/// /24 대역의 호스트 전용 네트워크 범위: 하한(호스트 주소) `.1`, 상한 `.254`
+fn host_only_range(network: Ipv4Addr) -> (String, String) {
+    let [a, b, c, _] = network.octets();
+    (
+        Ipv4Addr::new(a, b, c, 1).to_string(),
+        Ipv4Addr::new(a, b, c, 254).to_string(),
+    )
+}
+
 fn parse_host_only(s: &str, ip_key: &str) -> Vec<HostOnly> {
     blocks(s)
         .into_iter()
@@ -606,6 +663,7 @@ fn parse_host_only(s: &str, ip_key: &str) -> Vec<HostOnly> {
                 name: b.get("Name")?.clone(),
                 ip: ipv4(&b, ip_key)?,
                 mask: ipv4(&b, "NetworkMask")?,
+                upper: ipv4(&b, "UpperIP"),
             })
         })
         .collect()
@@ -681,6 +739,26 @@ mod tests {
     }
 
     #[test]
+    fn dhcp_range_needs_an_address_after_the_host() {
+        let net = |lower: u8, upper: Option<u8>| HostOnly {
+            name: "n".into(),
+            ip: Ipv4Addr::new(192, 168, 1, lower),
+            mask: Ipv4Addr::new(255, 255, 255, 0),
+            upper: upper.map(|u| Ipv4Addr::new(192, 168, 1, u)),
+        };
+        // DHCP로 줄 주소가 없다. .0~.0(베이그런트와 k8slab 0.2.2가 만든 망)과 .1~.1은 macOS 27.3에서 VM이 켜지지 않았다
+        for (l, u) in [(0, 0), (1, 1), (0, 1)] {
+            assert!(!net(l, Some(u)).has_dhcp_range(), "{l}-{u}");
+        }
+        // macOS 27.3에서 VM이 켜진 범위
+        for (l, u) in [(1, 254), (0, 254), (1, 2)] {
+            assert!(net(l, Some(u)).has_dhcp_range(), "{l}-{u}");
+        }
+        // Windows 어댑터에는 상한이 없다
+        assert!(net(1, None).has_dhcp_range());
+    }
+
+    #[test]
     fn reads_vm_info() {
         let s = "name=\"cp-k8s(x)\"\ngroups=\"/g\"\nUUID=\"u-1\"\nVMState=\"poweroff\"\n\
                  Forwarding(0)=\"ssh,tcp,,60010,,22\"\nForwarding(1)=\"web,tcp,127.0.0.1,8080,,80\"\n";
@@ -691,6 +769,12 @@ mod tests {
         assert_eq!(i.forwards[0].host_port, 60010);
         assert_eq!(i.forwards[1].host_ip, "127.0.0.1");
         assert_eq!((i.dir.as_ref(), i.cpus), (None, None));
+        assert!(i.host_only_nets.is_empty());
+        let i = parse_vm_info(&format!(
+            "{s}nic2=\"hostonlynetwork\"\nhostonly-network2=\"vagrantnet-vbox1\"\n"
+        ))
+        .unwrap();
+        assert_eq!(i.host_only_nets, ["vagrantnet-vbox1"]);
         let i = parse_vm_info(&format!(
             "{s}cpus=2\nCfgFile=\"/vms/cp-k8s(x)/cp-k8s(x).vbox\"\n"
         ))
@@ -755,7 +839,9 @@ mod tests {
             (n[0].name.as_str(), n[0].ip),
             ("vagrantnet-vbox1", Ipv4Addr::new(192, 168, 1, 0))
         );
+        assert_eq!(n[0].upper, Some(Ipv4Addr::new(192, 168, 1, 0)));
         assert_eq!(n[1].ip, Ipv4Addr::new(192, 168, 56, 0));
+        assert_eq!((n[1].upper, h[0].upper), (None, None));
         let br = "Name:            en0: Wi-Fi\nIPAddress:       10.0.0.5\nNetworkMask:     255.255.255.0\nStatus:          Up\n\n\
                   Name:            en1\nIPAddress:       0.0.0.0\nNetworkMask:     0.0.0.0\nStatus:          Down\n";
         let b = parse_bridged(br);

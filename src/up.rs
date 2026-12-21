@@ -292,6 +292,9 @@ fn ensure_networks<R: Runner>(
             .iter()
             .find(|h| h.mask == mask24 && subnet(h.ip) == s)
         {
+            if env.host_only_net && !h.has_dhcp_range() {
+                widen_host_only_net(env, h, s)?;
+            }
             out.insert(s, h.name.clone());
             continue;
         }
@@ -311,6 +314,34 @@ fn ensure_networks<R: Runner>(
         out.insert(s, name);
     }
     Ok(out)
+}
+
+/// macOS: DHCP 범위가 빈 호스트 전용 네트워크(베이그런트와 k8slab 0.2.2까지 만든 .0~.0)를 .1~.254로 넓힌다. macOS 27.3은
+/// 범위가 빈 망을 띄우지 못한다(`HostOnly::has_dhcp_range`). 그 망에 연결된 VM이 실행 중이면 그대로 둔다. 빈 범위로도 망을
+/// 띄우는 macOS라는 뜻이고 같은 망에 범위가 다른 VM이 붙으면 vmnet이 거절할 수 있기 때문이다. 실행 중인 VM의 정보를 읽지
+/// 못해도 그대로 둔다
+fn widen_host_only_net<R: Runner>(
+    env: &Env<R>,
+    h: &vbox::HostOnly,
+    s: [u8; 3],
+) -> Result<(), String> {
+    for (_, uuid) in env.vbox.running_vms()? {
+        match env.vbox.info(&uuid) {
+            Ok(None) => {}
+            Ok(Some(i)) if !i.host_only_nets.contains(&h.name) => {}
+            _ => return Ok(()),
+        }
+    }
+    env.vbox
+        .set_host_only_range(&h.name, Ipv4Addr::new(s[0], s[1], s[2], 0))?;
+    let t = subnet_text(s);
+    env.ui.note(&format!(
+        "==> Widened host-only network {} to {t}.1-{t}.254",
+        h.name
+    ));
+    env.ui
+        .note("    macOS 27.3 does not start a host-only network that has no DHCP addresses.");
+    Ok(())
 }
 
 /// box를 1번 가져와 스냅숏 `base`를 둔 기본 VM. 기본 VM은 부팅하거나 지우지 않는다
@@ -1673,7 +1704,8 @@ provision = [{ script = "a.sh" }]
         let lab = lab::parse(LAB).unwrap();
         up(&e, &dir, &lab, &Options::default()).unwrap();
         assert!(fake.has(
-            "hostonlynet add --name k8slab-192.168.1 --netmask 255.255.255.0 --lower-ip 192.168.1.0"
+            "hostonlynet add --name k8slab-192.168.1 --netmask 255.255.255.0 --lower-ip 192.168.1.1 \
+             --upper-ip 192.168.1.254 --enable"
         ));
         assert!(fake.has("snapshot Ubuntu-k8s-1.0.0-arm64-base(k8slab) take base"));
         assert!(fake.has(
@@ -1763,6 +1795,10 @@ provision = [{ script = "a.sh" }]
         up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
         assert!(!fake.has("hostonlynet add"));
         assert!(fake.has("--host-only-net2 vagrantnet-vbox1"));
+        // 베이그런트가 만든 .0~.0 망은 macOS 27.3에서 켜지지 않으므로 범위를 넓혀 사용한다
+        assert!(fake.has(
+            "hostonlynet modify --name vagrantnet-vbox1 --lower-ip 192.168.1.1 --upper-ip 192.168.1.254"
+        ));
 
         // 호스트 Wi-Fi가 실습 대역과 같고 그 대역의 호스트 전용 네트워크가 아직 없으면 멈춘다
         let (roots2, dir2) = setup("clash2");
@@ -1778,6 +1814,49 @@ provision = [{ script = "a.sh" }]
             err.contains("192.168.2.0/24") && err.contains("en0"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn widens_empty_network_only_when_no_running_vm_uses_it() {
+        let modify =
+            "hostonlynet modify --name vagrantnet-vbox1 --lower-ip 192.168.1.1 --upper-ip 192.168.1.254";
+        let run = |name: &str, nets: &str, other_net: Option<&str>, host_only_net: bool| {
+            let (roots, dir) = setup(name);
+            let fake = Fake::default();
+            *fake.hostonlynets.borrow_mut() = nets.into();
+            *fake.hostonlyifs.borrow_mut() =
+                "Name:            VirtualBox Host-Only Ethernet Adapter #2
+\
+                IPAddress:       192.168.1.1\nNetworkMask:     255.255.255.0\n"
+                    .into();
+            if let Some(net) = other_net {
+                fake.add_vm("other", "running", &[]);
+                fake.vm_nets.borrow_mut().insert("other".into(), net.into());
+            }
+            let (e, _) = env(&fake, roots, &[], host_only_net);
+            up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
+            let log = fake.log.borrow().join("\n");
+            log
+        };
+        // 다른 망에 연결된 VM만 실행 중이면 넓힌다
+        assert!(run("widen", VAGRANT_NET, Some("vagrantnet-vbox2"), true).contains(modify));
+        // 그 망에 연결된 VM이 실행 중이면 이 macOS는 빈 범위로도 망을 띄운다는 뜻이므로 그대로 둔다
+        let busy = run("widen-busy", VAGRANT_NET, Some("vagrantnet-vbox1"), true);
+        assert!(!busy.contains("hostonlynet modify"));
+        assert!(busy.contains("--host-only-net2 vagrantnet-vbox1"));
+        // 범위가 있는 망은 그대로 둔다
+        let ranged = VAGRANT_NET
+            .replace(
+                "LowerIP:         192.168.1.0",
+                "LowerIP:         192.168.1.1",
+            )
+            .replace(
+                "UpperIP:         192.168.1.0",
+                "UpperIP:         192.168.1.254",
+            );
+        assert!(!run("widen-ok", &ranged, None, true).contains("hostonlynet modify"));
+        // Windows 어댑터는 해당하지 않는다
+        assert!(!run("widen-win", VAGRANT_NET, None, false).contains("hostonlynet modify"));
     }
 
     #[test]

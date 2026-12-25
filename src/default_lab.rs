@@ -1,5 +1,6 @@
-//! 기본 실습. 설정 파일이 없는 폴더에서 `up`(`up default`도 같다)하면 템플릿을 받아 그 폴더에 적고 그것으로 `up`한다.
-//! `init`은 적기만 한다. 설계는 `docs/up.md`의 "기본 실습"에 있다.
+//! 받아서 만드는 실습: 기본 실습(`default`)과 시험용 실습(`cks`, `ckad`). 설정 파일이 없는 폴더에서 `up`(`up default`도 같다)이나
+//! `up <실습 이름>`을 하면 템플릿을 받아 그 폴더에 적고 그것으로 `up`한다. `init`은 적기만 한다. 설계는 `docs/up.md`의
+//! "기본 실습"과 "시험용 실습"에 있다.
 
 use crate::boxes;
 use crate::lab::{self, Lab, Provision};
@@ -7,44 +8,104 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 템플릿을 받는 곳. 공개 저장소 main의 `labs/default/`를 가리킨다
-pub const URL: &str = "https://k8slab.kuberneteslab.dev/labs/default";
+/// 템플릿을 받는 곳. 공개 저장소 main의 `labs/`를 가리키고 그 아래에 실습 이름의 폴더가 있다
+pub const BASE: &str = "https://k8slab.kuberneteslab.dev/labs";
+
+/// 이름 없이 `up`할 때의 실습
+pub const DEFAULT: &str = "default";
+
+/// 실습 이름으로 받는 글자: 영문 소문자, 숫자, `-`. 주소와 폴더 이름에 그대로 들어간다
+pub fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// 그 실습의 템플릿 주소
+pub fn url(base: &str, name: &str) -> String {
+    format!("{base}/{name}")
+}
 
 /// 새 폴더를 만들 때의 이름
-pub const FOLDER: &str = "k8slab-default";
+pub fn folder(name: &str) -> String {
+    format!("k8slab-{name}")
+}
 
-/// 기본 실습의 VirtualBox 그룹. k8slabfile의 그룹이 이것이면 기본 실습 폴더로 본다
-pub const GROUP: &str = "/k8slab-default";
+/// k8slabfile의 VirtualBox 그룹이 `/k8slab-<이름>`이면 받아서 만든 실습의 폴더로 보고 그 이름을 돌려준다
+pub fn name_of(lab: &Lab) -> Option<&str> {
+    lab.group
+        .as_deref()?
+        .strip_prefix("/k8slab-")
+        .filter(|n| is_name(n))
+}
+
+/// 안내에 적는 이름: "default lab", "cks lab"
+fn label(name: &str) -> String {
+    format!("{name} lab")
+}
 
 /// 최신 구성으로 바꿀지 물은 기록(`.k8slab/` 안). 같은 구성으로는 다시 묻지 않는다
 const OFFERED: &str = "default-offer";
 
 const CONFIG: &str = "k8slabfile";
 
-/// 실행 파일에 넣어 둔 템플릿(릴리스할 때의 것). 받지 못하면 사용한다
-const BUILTIN: [(&str, &str); 6] = [
-    (CONFIG, include_str!("../labs/default/k8slabfile")),
+/// 실습 1개의 파일들. 첫 번째가 k8slabfile이다
+macro_rules! lab_files {
+    ($lab:literal, $($file:literal),+ $(,)?) => {
+        &[$(($file, include_str!(concat!("../labs/", $lab, "/", $file)))),+]
+    };
+}
+
+/// 실행 파일에 넣어 둔 템플릿(릴리스할 때의 것). 받지 못하면 사용한다. 실습을 더하면 여기에도 더한다(시험이 확인한다)
+const BUILTIN: &[(&str, &[(&str, &str)])] = &[
     (
-        "k8s_env_build.sh",
-        include_str!("../labs/default/k8s_env_build.sh"),
+        "default",
+        lab_files!(
+            "default",
+            "k8slabfile",
+            "k8s_env_build.sh",
+            "k8s_pkg_cfg.sh",
+            "controlplane_node.sh",
+            "extra_k8s_pkgs.sh",
+            "worker_nodes.sh",
+        ),
     ),
     (
-        "k8s_pkg_cfg.sh",
-        include_str!("../labs/default/k8s_pkg_cfg.sh"),
+        "cks",
+        lab_files!(
+            "cks",
+            "k8slabfile",
+            "k8s_env_build.sh",
+            "k8s_pkg_cfg.sh",
+            "controlplane_node.sh",
+            "node_tools.sh",
+            "cluster_addons.sh",
+            "cks_tools.sh",
+            "docker.sh",
+            "worker_nodes.sh",
+        ),
     ),
     (
-        "controlplane_node.sh",
-        include_str!("../labs/default/controlplane_node.sh"),
-    ),
-    (
-        "extra_k8s_pkgs.sh",
-        include_str!("../labs/default/extra_k8s_pkgs.sh"),
-    ),
-    (
-        "worker_nodes.sh",
-        include_str!("../labs/default/worker_nodes.sh"),
+        "ckad",
+        lab_files!(
+            "ckad",
+            "k8slabfile",
+            "k8s_env_build.sh",
+            "k8s_pkg_cfg.sh",
+            "controlplane_node.sh",
+            "extra_k8s_pkgs.sh",
+            "ckad_tools.sh",
+            "worker_nodes.sh",
+        ),
     ),
 ];
+
+/// 실행 파일에 들어 있는 실습의 이름
+pub fn builtin_names() -> Vec<&'static str> {
+    BUILTIN.iter().map(|(n, _)| *n).collect()
+}
 
 /// 기본 실습의 파일과 그 내용
 #[derive(Debug)]
@@ -56,26 +117,34 @@ pub struct Template {
     pub fallback: Option<String>,
 }
 
-/// 템플릿을 받는다. 받지 못하거나 이 버전의 k8slab이 읽지 못하면 넣어 둔 것을 사용한다
-pub fn template(url: &str) -> Template {
-    match download(url) {
-        Ok(t) => t,
-        Err(e) => Template {
-            fallback: Some(e),
-            ..builtin()
+/// 템플릿을 받는다. 받지 못하거나 이 버전의 k8slab이 읽지 못하면 넣어 둔 것을 사용한다. 넣어 둔 것도 없는 이름이면 오류다
+/// (릴리스 뒤에 더한 실습은 받아야만 사용할 수 있다)
+pub fn template(base: &str, name: &str) -> Result<Template, String> {
+    match download(&url(base, name)) {
+        Ok(t) => Ok(t),
+        Err(e) => match builtin(name) {
+            Some(t) => Ok(Template {
+                fallback: Some(e),
+                ..t
+            }),
+            None => Err(format!(
+                "could not download a lab named `{name}` ({e}). Labs: {}.",
+                builtin_names().join(", ")
+            )),
         },
     }
 }
 
-fn builtin() -> Template {
-    Template {
-        files: BUILTIN
+fn builtin(name: &str) -> Option<Template> {
+    let (_, files) = BUILTIN.iter().find(|(n, _)| *n == name)?;
+    Some(Template {
+        files: files
             .iter()
             .map(|(n, t)| (n.to_string(), t.to_string()))
             .collect(),
-        lab: lab::parse(BUILTIN[0].1).expect("the built-in template is checked by the tests"),
+        lab: lab::parse(files[0].1).expect("the built-in template is checked by the tests"),
         fallback: None,
-    }
+    })
 }
 
 /// 템플릿 주소에서 파일 1개를 받는 함수
@@ -152,9 +221,14 @@ pub enum Place {
     Existing(PathBuf),
 }
 
-/// 실행한 폴더에 둘지 새 폴더를 만들지 정한다. 홈, 루트, 임시 폴더이거나 다른 파일이 있으면 새 폴더에 둔다. `.git`처럼
-/// 점으로 시작하는 것은 빼고 본다
-pub fn place(cwd: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<Place, String> {
+/// 실행한 폴더에 둘지 새 폴더(`folder`)를 만들지 정한다. 홈, 루트, 임시 폴더이거나 다른 파일이 있으면 새 폴더에 둔다.
+/// `.git`처럼 점으로 시작하는 것은 빼고 본다
+pub fn place(
+    cwd: &Path,
+    home: Option<&Path>,
+    temps: &[PathBuf],
+    folder: &str,
+) -> Result<Place, String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let here = real(cwd);
     let filled = std::fs::read_dir(cwd)
@@ -172,24 +246,24 @@ pub fn place(cwd: &Path, home: Option<&Path>, temps: &[PathBuf]) -> Result<Place
     } else {
         return Ok(Place::Here);
     };
-    let first = cwd.join(FOLDER);
+    let first = cwd.join(folder);
     if first.join(CONFIG).is_file() {
         return Ok(Place::Existing(first));
     }
     let free = std::iter::once(first)
-        .chain((2..).map(|i| cwd.join(format!("{FOLDER}-{i}"))))
+        .chain((2..).map(|i| cwd.join(format!("{folder}-{i}"))))
         .find(|p| !p.exists())
         .expect("searches until a free name is found");
     Ok(Place::New(free, why))
 }
 
-/// 지금 폴더에서 [`place`]
-pub fn place_here(cwd: &Path) -> Result<Place, String> {
+/// 지금 폴더에서 그 실습을 둘 곳([`place`])
+pub fn place_here(cwd: &Path, name: &str) -> Result<Place, String> {
     let mut temps = vec![std::env::temp_dir()];
     if cfg!(unix) {
         temps.extend(["/tmp", "/var/tmp"].map(PathBuf::from));
     }
-    place(cwd, boxes::home().as_deref(), &temps)
+    place(cwd, boxes::home().as_deref(), &temps, &folder(name))
 }
 
 /// 파일을 적는다. 이미 있는 파일은 덮어쓰지 않는다
@@ -239,7 +313,9 @@ pub fn describe(t: &Template, place: &Place) -> String {
         .filter_map(|n| n.ip.map(|i| i.to_string()))
         .collect();
     l.push(format!("    IP: {}", ips.join(", ")));
-    l.push("    The lecture labs use the same IPs, so they cannot run at the same time.".into());
+    l.push(
+        "    The lecture labs and other k8slab labs use the same IPs. Run one at a time.".into(),
+    );
     if let Some(e) = &t.fallback {
         l.push(String::new());
         l.push(
@@ -305,7 +381,7 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
         }
         save(&state, &record, &sign)?;
         let answer = ask(
-            &offer(&diffs, &backup),
+            &offer(&diffs, &backup, literal(&src, "N")?.is_some()),
             "Rebuild with the latest configuration?",
         )?;
         if answer != Some(true) {
@@ -427,8 +503,8 @@ fn signature(vars: &[(String, String)]) -> String {
     vars.iter().map(|(n, v)| format!("{n}={v}\n")).collect()
 }
 
-/// 바꿀지 묻기 전에 보여 줄 안내
-fn offer(diffs: &[[String; 3]], backup: &str) -> String {
+/// 바꿀지 묻기 전에 보여 줄 안내. 워커 수(`N`)가 있는 실습이면 그것을 그대로 둔다고 알린다
+fn offer(diffs: &[[String; 3]], backup: &str, keeps_n: bool) -> String {
     let head = ["Name", "This lab", "Latest"].map(str::to_string);
     let rows: Vec<&[String; 3]> = std::iter::once(&head).chain(diffs).collect();
     let w = |i: usize| {
@@ -452,7 +528,13 @@ fn offer(diffs: &[[String; 3]], backup: &str) -> String {
     }
     l.push(String::new());
     l.push(
-        "    Rebuilding updates the files in this folder and keeps the worker count (N).".into(),
+        match keeps_n {
+            true => {
+                "    Rebuilding updates the files in this folder and keeps the worker count (N)."
+            }
+            false => "    Rebuilding updates the files in this folder.",
+        }
+        .into(),
     );
     l.push(format!(
         "    The current files are kept in .k8slab/{backup}/."
@@ -514,11 +596,18 @@ fn set_var(src: &str, name: &str, literal: &str) -> String {
     s
 }
 
-/// `up`할 기본 실습을 준비하고 그 폴더를 돌려준다
-pub fn for_up(place: Place, url: &str, ask: Ask, cwd: &Path) -> Result<PathBuf, String> {
+/// `up`할 실습을 준비하고 그 폴더를 돌려준다
+pub fn for_up(
+    place: Place,
+    base: &str,
+    name: &str,
+    ask: Ask,
+    cwd: &Path,
+) -> Result<PathBuf, String> {
     if let Place::Existing(d) = place {
         let notice = format!(
-            "==> Found a default lab created earlier\n\n      {}",
+            "==> Found a {} created earlier\n\n      {}",
+            label(name),
             d.display()
         );
         return if ask(&notice, "Start this lab?")? {
@@ -527,7 +616,7 @@ pub fn for_up(place: Place, url: &str, ask: Ask, cwd: &Path) -> Result<PathBuf, 
             Err("Did not start the lab.".into())
         };
     }
-    let t = template(url);
+    let t = template(base, name)?;
     if !ask(&describe(&t, &place), "Create and start the lab?")? {
         return Err("Did not create the lab.".into());
     }
@@ -539,18 +628,20 @@ pub fn for_up(place: Place, url: &str, ask: Ask, cwd: &Path) -> Result<PathBuf, 
     Ok(dir)
 }
 
-/// 기본 실습의 파일만 만들고 그 폴더를 돌려준다. 빈 폴더이면 묻지 않는다
+/// 실습의 파일만 만들고 그 폴더를 돌려준다. 빈 폴더이면 묻지 않는다
 pub fn for_init(
     place: Place,
-    url: &str,
+    base: &str,
+    name: &str,
     ask: Ask,
     cwd: &Path,
 ) -> Result<(PathBuf, Template), String> {
-    let t = template(url);
+    let t = template(base, name)?;
     let dir = match &place {
         Place::Existing(d) => {
             return Err(format!(
-                "A default lab already exists in {}. To create another one, run `k8slab init` in a different folder.",
+                "A {} already exists in {}. To create another one, run `k8slab init {name}` in a different folder.",
+                label(name),
                 d.display()
             ))
         }
@@ -579,13 +670,20 @@ mod tests {
         d
     }
 
+    /// 시험에서 받는 실습의 이름(넣어 둔 템플릿이 없는 이름)과 그 폴더
+    const DEMO: &str = "demo";
+    const FOLDER: &str = "k8slab-demo";
+
+    /// 같은 파일을 주소 바로 아래(`check_latest`가 받는 실습 주소)와 `demo`, `default` 실습 이름 아래에서 내준다
     fn server(files: &[(&str, &str)]) -> String {
-        let routes: Vec<Route> = files
+        let routes: Vec<Route> = ["", "/demo", "/default"]
             .iter()
-            .map(|(n, t)| Route {
-                path: format!("/{n}"),
-                body: t.as_bytes().to_vec(),
-                ..Route::default()
+            .flat_map(|prefix| {
+                files.iter().map(move |(n, t)| Route {
+                    path: format!("{prefix}/{n}"),
+                    body: t.as_bytes().to_vec(),
+                    ..Route::default()
+                })
             })
             .collect();
         serve(move |_| routes)
@@ -609,26 +707,66 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
     /// 실행 파일에 넣는 파일이 k8slabfile에 적힌 것과 같다. 스크립트를 더하면 [`BUILTIN`]에도 더해야 한다
     #[test]
     fn builtin_has_every_file() {
-        let t = builtin();
-        let mut want = vec![CONFIG.to_string()];
-        want.extend(sources(&t.lab).unwrap());
-        let mut have: Vec<_> = t.files.iter().map(|f| f.0.clone()).collect();
-        want.sort();
-        have.sort();
-        assert_eq!(have, want);
-        assert_eq!(t.lab.nodes.len(), 4);
-        // 강의 실습과 VM 이름이 겹치지 않는다
-        assert!(t.lab.nodes.iter().all(|n| n
-            .vm_name
-            .as_ref()
-            .unwrap()
-            .ends_with("(k8slab-default)")));
+        assert_eq!(builtin_names(), ["default", "cks", "ckad"]);
+        for (name, nodes) in [("default", 4), ("cks", 3), ("ckad", 3)] {
+            let t = builtin(name).unwrap();
+            let mut want = vec![CONFIG.to_string()];
+            want.extend(sources(&t.lab).unwrap());
+            let mut have: Vec<_> = t.files.iter().map(|f| f.0.clone()).collect();
+            assert_eq!(have[0], CONFIG, "{name}: 첫 번째가 k8slabfile이다");
+            want.sort();
+            have.sort();
+            assert_eq!(have, want, "{name}");
+            assert_eq!(t.lab.nodes.len(), nodes, "{name}");
+            // 그룹으로 실습 폴더를 알아본다. VM 이름은 강의 실습, 다른 실습과 겹치지 않는다
+            assert_eq!(name_of(&t.lab), Some(name));
+            let suffix = format!("(k8slab-{name})");
+            assert!(
+                t.lab
+                    .nodes
+                    .iter()
+                    .all(|n| n.vm_name.as_ref().unwrap().ends_with(&suffix)),
+                "{name}"
+            );
+        }
+        assert!(builtin("nolab").is_none());
+    }
+
+    /// ckad는 기본 실습에 스크립트 1개를 더한 것이다. 같은 이름의 스크립트는 기본 실습의 것과 같게 둔다
+    #[test]
+    fn ckad_shares_the_default_scripts() {
+        let (default, ckad) = (builtin("default").unwrap(), builtin("ckad").unwrap());
+        for (name, text) in &default.files[1..] {
+            let same = ckad.files.iter().find(|f| &f.0 == name).map(|f| &f.1);
+            assert_eq!(same, Some(text), "{name}");
+        }
+    }
+
+    #[test]
+    fn lab_names() {
+        for ok in ["default", "cks", "ckad", "k8s-1"] {
+            assert!(is_name(ok), "{ok}");
+        }
+        for bad in ["", "CKS", "cp-k8s-1.35.0", "-x", "a/b", "../x", "a b"] {
+            assert!(!is_name(bad), "{bad}");
+        }
+        assert_eq!(
+            url(BASE, "cks"),
+            "https://k8slab.kuberneteslab.dev/labs/cks"
+        );
+        assert_eq!(folder("cks"), "k8slab-cks");
+        let mut lab = builtin("cks").unwrap().lab;
+        assert_eq!(name_of(&lab), Some("cks"));
+        lab.group = Some("/k8s-U1.35.0-ctrd-2.2(github_SysNet4Admin)".into());
+        assert_eq!(name_of(&lab), None);
+        lab.group = None;
+        assert_eq!(name_of(&lab), None);
     }
 
     #[test]
     fn downloads_the_files_the_config_names() {
         let url = server(&[(CONFIG, SMALL), ("a.sh", "echo a"), ("b.yaml", "b: 1")]);
-        let t = template(&url);
+        let t = template(&url, DEMO).unwrap();
         assert_eq!(t.fallback, None);
         let names: Vec<_> = t.files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(names, [CONFIG, "a.sh", "b.yaml"]);
@@ -641,10 +779,18 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         let newer = SMALL.replace("title =", "future = 1\ntitle =");
         let outside = SMALL.replace("\"b.yaml\"", "\"../b.yaml\"");
         for (cfg, why) in [(SMALL, "a.sh"), (&newer, "future"), (&outside, "../b.yaml")] {
-            let t = template(&server(&[(CONFIG, cfg)]));
+            let base = server(&[(CONFIG, cfg)]);
+            let t = template(&base, DEFAULT).unwrap();
             let e = t.fallback.unwrap();
             assert!(e.contains(why), "{e}");
             assert_eq!(t.lab.nodes.len(), 4);
+            // 넣어 둔 것이 없는 이름이면 오류다
+            let e = template(&base, DEMO).unwrap_err();
+            assert!(
+                e.starts_with("could not download a lab named `demo` (") && e.contains(why),
+                "{e}"
+            );
+            assert!(e.ends_with("Labs: default, cks, ckad."), "{e}");
         }
     }
 
@@ -790,41 +936,38 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         assert_eq!(var_names(src), ["N", "k"]);
     }
 
-    /// 기본 실습 템플릿은 이 그룹을 사용한다(이 그룹으로 기본 실습 폴더를 알아본다)
-    #[test]
-    fn builtin_uses_the_default_group() {
-        assert_eq!(builtin().lab.group.as_deref(), Some(GROUP));
-    }
-
     #[test]
     fn chooses_where_to_put_it() {
         let d = tmp("place");
         let lab = d.join("lab");
         std::fs::create_dir_all(lab.join(".git")).unwrap();
-        assert_eq!(place(&lab, None, &[]), Ok(Place::Here));
+        assert_eq!(place(&lab, None, &[], FOLDER), Ok(Place::Here));
         let new = |p: &Path, why| Ok(Place::New(p.join(FOLDER), why));
-        assert_eq!(place(&lab, Some(&lab), &[]), new(&lab, "the home folder"));
         assert_eq!(
-            place(&lab, None, std::slice::from_ref(&lab)),
+            place(&lab, Some(&lab), &[], FOLDER),
+            new(&lab, "the home folder")
+        );
+        assert_eq!(
+            place(&lab, None, std::slice::from_ref(&lab), FOLDER),
             new(&lab, "a temporary folder")
         );
         std::fs::write(lab.join("memo.txt"), "").unwrap();
         assert_eq!(
-            place(&lab, None, &[]),
+            place(&lab, None, &[], FOLDER),
             new(&lab, "a folder with other files")
         );
         // 이름이 있으면 다음 번호, 그 안에 기본 실습이 있으면 그것을 알린다
         std::fs::create_dir(lab.join(FOLDER)).unwrap();
         assert_eq!(
-            place(&lab, None, &[]),
+            place(&lab, None, &[], FOLDER),
             Ok(Place::New(
-                lab.join("k8slab-default-2"),
+                lab.join("k8slab-demo-2"),
                 "a folder with other files"
             ))
         );
         std::fs::write(lab.join(FOLDER).join(CONFIG), "").unwrap();
         assert_eq!(
-            place(&lab, None, &[]),
+            place(&lab, None, &[], FOLDER),
             Ok(Place::Existing(lab.join(FOLDER)))
         );
         std::fs::remove_dir_all(&d).unwrap();
@@ -840,7 +983,14 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
             Ok(false)
         };
         let new = d.join(FOLDER);
-        assert!(for_up(Place::New(new.clone(), "the home folder"), &url, &no, &d).is_err());
+        assert!(for_up(
+            Place::New(new.clone(), "the home folder"),
+            &url,
+            DEMO,
+            &no,
+            &d
+        )
+        .is_err());
         assert!(!new.exists());
         for s in [
             "==> 시험 9.9",
@@ -852,15 +1002,39 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
             assert!(shown.borrow().contains(s), "{s}: {}", shown.borrow());
         }
         let yes = |_: &str, _: &str| Ok(true);
-        let got = for_up(Place::New(new.clone(), "the home folder"), &url, &yes, &d).unwrap();
+        let got = for_up(
+            Place::New(new.clone(), "the home folder"),
+            &url,
+            DEMO,
+            &yes,
+            &d,
+        )
+        .unwrap();
         assert_eq!(got, new);
         assert_eq!(std::fs::read_to_string(new.join("a.sh")).unwrap(), "echo a");
         // 전에 만든 것은 덮어쓰지 않고 그대로 시작한다
+        let asked = RefCell::new(String::new());
+        let start = |n: &str, _: &str| {
+            *asked.borrow_mut() = n.to_string();
+            Ok(true)
+        };
         assert_eq!(
-            for_up(Place::Existing(new.clone()), &url, &yes, &d).unwrap(),
+            for_up(Place::Existing(new.clone()), &url, DEMO, &start, &d).unwrap(),
             new
         );
-        assert!(for_init(Place::Existing(new), &url, &yes, &d).is_err());
+        assert!(
+            asked
+                .borrow()
+                .starts_with("==> Found a demo lab created earlier"),
+            "{}",
+            asked.borrow()
+        );
+        let e = for_init(Place::Existing(new), &url, DEMO, &yes, &d).unwrap_err();
+        assert!(e.starts_with("A demo lab already exists in "), "{e}");
+        assert!(
+            e.contains("run `k8slab init demo` in a different folder"),
+            "{e}"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -869,20 +1043,34 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         let d = tmp("init");
         let url = server(&[(CONFIG, SMALL), ("a.sh", "echo a"), ("b.yaml", "b: 1")]);
         let never = |_: &str, _: &str| -> Result<bool, String> { panic!("묻지 않습니다") };
-        let (dir, t) = for_init(Place::Here, &url, &never, &d).unwrap();
+        let (dir, t) = for_init(Place::Here, &url, DEMO, &never, &d).unwrap();
         assert_eq!((dir.as_path(), t.files.len()), (d.as_path(), 3));
         assert!(d.join(CONFIG).is_file());
         // 있는 파일은 덮어쓰지 않는다
-        assert!(for_init(Place::Here, &url, &never, &d).is_err());
+        assert!(for_init(Place::Here, &url, DEMO, &never, &d).is_err());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn notice_fits_in_80_columns() {
-        let t = builtin();
-        let d = describe(&t, &Place::Here);
-        for l in d.lines() {
-            assert!(crate::progress::display_width(l) <= 80, "{l}");
+        for name in builtin_names() {
+            let t = builtin(name).unwrap();
+            let d = describe(&t, &Place::Here);
+            for l in d.lines() {
+                assert!(crate::progress::display_width(l) <= 80, "{name}: {l}");
+            }
         }
+    }
+
+    #[test]
+    fn offer_mentions_the_worker_count_only_when_the_lab_has_one() {
+        let diffs = [["v".to_string(), "1".to_string(), "2".to_string()]];
+        assert!(offer(&diffs, "b", true).contains("and keeps the worker count (N)."));
+        let no_n = offer(&diffs, "b", false);
+        assert!(
+            no_n.contains("Rebuilding updates the files in this folder.\n"),
+            "{no_n}"
+        );
+        assert!(!no_n.contains("worker count"), "{no_n}");
     }
 }

@@ -1,0 +1,88 @@
+# The k8slab CKS practice lab: a kubeadm cluster with the tools of the current CKS exam (Kubernetes 1.37).
+# Cilium is the CNI. Istio, Falco, ingress-nginx, Docker (on w1-k8s) and the command-line tools are installed.
+# w2-k8s gets Kubernetes one patch behind the control plane, for practicing a worker upgrade.
+# The lab uses the same IPs as the default lab and the lecture labs, so run only one of them at a time.
+
+[vars]
+k8s_minor = "1.37"          # Kubernetes of the current exam
+ctrd_minor = "2.4"          # containerd (latest patch at install time)
+cilium_V = "1.20.6"         # Cilium (CNI)
+cilium_cli_V = "0.20.3"     # Cilium CLI
+istio_V = "1.32.2"          # Istio
+falco_V = "0.45.2"          # Falco
+metallb_V = "0.16.2"        # MetalLB (LoadBalancer IP for ingress-nginx)
+ingress_nginx_V = "1.15.1"  # ingress-nginx
+kube_bench_V = "0.17.0"     # kube-bench
+bom_V = "0.8.0"             # bom
+kubesec_V = "2.15.0"        # kubesec
+kube_linter_V = "0.8.3"     # KubeLinter
+trivy_V = "0.77.0"          # Trivy
+yq_V = "4.55.1"             # yq
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/k8slab-cks"
+title = "CKS practice lab (Kubernetes {k8s_minor})"
+
+#====================#
+# Control-Plane Node #
+#====================#
+[[node]]
+name = "cp-k8s"
+vm_name = "cp-k8s(k8slab-cks)"
+hostname = "cp-k8s"
+cpus = 2
+memory = 4096
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "k8s_env_build.sh", args = ["2", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "CP", "latest"], title = "Install Kubernetes and containerd", secs = 12 },
+  { script = "controlplane_node.sh", args = ["{cilium_V}", "{cilium_cli_V}"], title = "Initialize control plane and Cilium", secs = 80 },
+  { script = "node_tools.sh", args = ["{falco_V}", "{kube_bench_V}"], title = "Install Falco and kube-bench", secs = 8 },
+  { script = "cluster_addons.sh", args = ["{metallb_V}", "{ingress_nginx_V}", "{istio_V}"], title = "Add MetalLB, ingress-nginx and Istio", secs = 3 },
+  { script = "cks_tools.sh", args = ["{bom_V}", "{kubesec_V}", "{kube_linter_V}", "{trivy_V}", "{yq_V}"], title = "Install bom, kubesec, KubeLinter, Trivy, etcdctl", secs = 18 },
+]
+note = """
+You can start using the cluster now
+The control plane is ready. The workers keep joining in the
+background. Open another terminal and run:
+  k8slab ssh cp-k8s
+  sudo kubectl get nodes"""
+
+#==============#
+# Worker Nodes #
+#==============#
+# w1-k8s also runs Docker (for the Docker daemon hardening tasks)
+[[node]]
+name = "w1-k8s"
+vm_name = "w1-k8s(k8slab-cks)"
+hostname = "w1-k8s"
+cpus = 2
+memory = 3072
+ip = "192.168.1.101"
+ssh_port = 60101
+provision = [
+  { script = "k8s_env_build.sh", args = ["2", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W", "latest"], title = "Install Kubernetes and containerd", secs = 13 },
+  { script = "node_tools.sh", args = ["{falco_V}", "{kube_bench_V}"], title = "Install Falco and kube-bench", secs = 6 },
+  { script = "docker.sh", title = "Install Docker", secs = 4 },
+  { script = "worker_nodes.sh", title = "Join the cluster", secs = 1 },
+]
+
+# w2-k8s gets Kubernetes one patch behind (for the worker upgrade tasks)
+[[node]]
+name = "w2-k8s"
+vm_name = "w2-k8s(k8slab-cks)"
+hostname = "w2-k8s"
+cpus = 2
+memory = 3072
+ip = "192.168.1.102"
+ssh_port = 60102
+provision = [
+  { script = "k8s_env_build.sh", args = ["2", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W", "prev"], title = "Install Kubernetes and containerd", secs = 14 },
+  { script = "node_tools.sh", args = ["{falco_V}", "{kube_bench_V}"], title = "Install Falco and kube-bench", secs = 7 },
+  { script = "worker_nodes.sh", title = "Join the cluster", secs = 1 },
+]

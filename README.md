@@ -95,8 +95,9 @@ k8slab destroy [이름...] [-f]             # VM과 디스크를 지웁니다
 k8slab snapshot save [이름] <스냅숏> [-f]
 k8slab snapshot restore [이름] <스냅숏> [--no-provision] [--no-start]
 k8slab snapshot list [이름...]
-k8slab init               # 기본 실습의 k8slabfile과 스크립트만 만듭니다
-k8slab up --update        # 기본 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다
+k8slab up cks             # 빈 폴더에서 시험용 실습(cks, ckad)을 만들어 시작합니다(0.3.0부터)
+k8slab init [실습]        # 기본 실습(또는 cks, ckad)의 k8slabfile과 스크립트만 만듭니다
+k8slab up --update        # 기본 실습과 시험용 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다
 k8slab convert            # 이 폴더의 Vagrantfile을 k8slabfile로 바꿉니다
 k8slab convert --check    # k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인합니다
 k8slab plan -f Vagrantfile --arch arm64   # Vagrantfile 해석 결과를 JSON으로 보여 줍니다(해석기 확인용)
@@ -189,13 +190,13 @@ k8slabfile과 스크립트를 만들고 바로 `up`합니다. Enter는 아니오
     metallb_V = "0.16.2"   # MetalLB
     gwapi_V = "1.7.0"      # Gateway API (version NGINX Gateway Fabric needs)
     ngf_V = "2.9.2"        # NGINX Gateway Fabric
-    metrics_V = "0.9.1"    # Metrics Server
+    metrics_V = "0.9.2"    # Metrics Server
     csi_nfs_V = "4.13.6"   # csi-driver-nfs
     helm_V = "4.3.3"       # Helm
 
     The lab creates 4 VMs and uses 10 GB of memory.
     IP: 192.168.1.10, 192.168.1.101, 192.168.1.102, 192.168.1.103
-    The lecture labs use the same IPs, so they cannot run at the same time.
+    The lecture labs and other k8slab labs use the same IPs. Run one at a time.
 
     The files go in this folder.
 
@@ -267,6 +268,63 @@ Rebuild with the latest configuration? [y/N]
 ```
 
 나중에 바꾸려면 `k8slab destroy -f` 뒤 `k8slab up --update`를 실행합니다.
+
+## 시험용 실습
+
+CKS와 CKAD 시험을 연습할 클러스터입니다. 빈 폴더에서 아래 명령을 실행하면 기본 실습처럼 구성을 보여 주고 만들지 묻습니다.
+시험 문제는 들어 있지 않고 환경만 만듭니다. k8slab 0.3.0부터 사용할 수 있습니다(`k8slab -v`로 버전을 확인합니다).
+
+```bash
+k8slab up cks      # CKS: VM 3대, 메모리 10 GB
+k8slab up ckad     # CKAD: VM 3대, 메모리 8 GB
+```
+
+쿠버네티스는 지금 시험의 버전(1.37)에 맞춥니다. 시험 버전이 바뀌면 VM으로 확인한 뒤 구성을 올립니다. 기본 실습, 강의 실습과
+IP가 같으므로 한 번에 1개만 실행합니다. 다른 실습은 그 폴더에서 `k8slab halt`로 먼저 종료합니다.
+
+### cks
+
+| 노드 | 크기 | 설치하는 것 |
+|---|---|---|
+| `cp-k8s` | CPU 2개, 메모리 4 GB | 컨트롤 플레인. Falco, kube-bench, Trivy, bom, kubesec, KubeLinter, etcdctl, etcdutl, istioctl, cilium, yq |
+| `w1-k8s` | CPU 2개, 메모리 3 GB | Falco, kube-bench, 도커(Docker) |
+| `w2-k8s` | CPU 2개, 메모리 3 GB | Falco, kube-bench. 쿠버네티스가 다른 노드보다 한 패치 낮습니다(노드 업그레이드 연습용) |
+
+| 구성 요소 | 내용 |
+|---|---|
+| Cilium | 파드 네트워크(172.16.0.0/16). NetworkPolicy와 CiliumNetworkPolicy를 사용할 수 있습니다 |
+| Istio | minimal 프로필(istiod만)입니다. 사이드카 주입과 PeerAuthentication을 연습합니다. istiod의 요청 자원은 CPU 100m, 메모리 256Mi로 낮췄습니다 |
+| ingress-nginx, MetalLB | IngressClass `nginx`. 컨트롤러가 192.168.1.11~192.168.1.99의 IP를 받아 이 컴퓨터에서 바로 접속합니다 |
+| Falco | 모든 노드에서 systemd 서비스 `falco-modern-bpf`로 실행합니다. 탐지 기록은 `journalctl -u falco-modern-bpf`로 봅니다 |
+| AppArmor | Ubuntu에 들어 있는 것을 그대로 사용합니다(`aa-status`, `apparmor_parser`) |
+
+- Apple Silicon Mac(M2)에서 box를 받아 둔 상태로 약 3분 걸렸습니다.
+- Cilium 1.20 문서에 적힌 쿠버네티스 버전은 1.36까지입니다. 1.37과의 조합은 이 저장소에서 VM으로 확인했습니다(노드 사이 파드 통신,
+  NetworkPolicy, CiliumNetworkPolicy).
+- gVisor(runsc)와 Kata Containers는 설치하지 않습니다. RuntimeClass 문제를 연습하려면 직접 설치해야 합니다.
+- 워커 수는 2대로 정해져 있습니다. 워커 2대의 구성이 서로 달라 `N`으로 늘리지 않습니다.
+
+### ckad
+
+기본 실습에서 워커를 2대로 줄이고 아래를 더한 구성입니다. Helm, Metrics Server, Gateway API, 기본 StorageClass는 기본 실습과
+같습니다.
+
+| 더한 것 | 내용 |
+|---|---|
+| ingress-nginx | IngressClass `nginx`. NGINX Gateway Fabric과 따로 LoadBalancer IP를 받습니다 |
+| Podman | 컨트롤 플레인에 설치합니다. 이미지를 빌드하고 파일로 저장할 때 사용합니다 |
+| yq | 컨트롤 플레인에 설치합니다 |
+
+Apple Silicon Mac(M2)에서 box를 받아 둔 상태로 약 2분 15초 걸렸습니다.
+
+### 기본 실습과의 공통점
+
+- 파일을 만드는 곳을 정하는 규칙이 같습니다. 새 폴더의 이름은 `k8slab-cks`, `k8slab-ckad`입니다. 그 폴더 안에서는 `k8slab up`만
+  실행해도 되고 `k8slab up cks`도 같은 뜻입니다.
+- `k8slab init cks`는 파일만 만듭니다.
+- 구성은 `https://k8slab.kuberneteslab.dev/labs/<이름>/`(이 저장소의 `labs/<이름>/`)에서 받습니다. 받지 못하면 k8slab에 들어 있는
+  구성을 사용합니다. 이미 만든 실습 폴더에서 VM을 새로 만들 때 확인된 최신 구성이 다르면 바꿀지 1번 묻고 `k8slab up --update`로도
+  바꿉니다.
 
 ## k8slabfile
 

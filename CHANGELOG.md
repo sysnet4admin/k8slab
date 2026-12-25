@@ -3,6 +3,27 @@
 버전마다 수강생에게 보이는 동작(출력, 옵션, 지원 범위, 고친 문제)이 바뀐 것을 적습니다. 릴리스 노트는 이 절에 설치 명령을 더한
 것입니다.
 
+## 0.3.0
+
+### 더한 것
+
+- 시험용 실습을 더했습니다. 설정 파일이 없는 폴더에서 `k8slab up cks`나 `k8slab up ckad`를 실행하면 CKS, CKAD 시험을 연습할
+  클러스터(VM 3대)를 만듭니다. 쿠버네티스는 지금 시험의 버전(1.37)이고 시험 문제는 들어 있지 않습니다.
+  - cks(메모리 10 GB): Cilium, Istio, Falco, kube-bench, Trivy, bom, kubesec, KubeLinter, ingress-nginx, etcdctl을 설치합니다.
+    워커 1대에는 도커를 설치하고 다른 1대에는 쿠버네티스를 한 패치 낮게 설치합니다.
+  - ckad(메모리 8 GB): 기본 실습에서 워커를 2대로 줄이고 ingress-nginx, Podman, yq를 더했습니다.
+- `k8slab init`이 실습 이름을 받습니다. `k8slab init cks`는 cks 실습의 k8slabfile과 스크립트만 만듭니다. 이름이 없으면 전처럼
+  기본 실습입니다.
+- 시험용 실습도 기본 실습처럼 구성을 `https://k8slab.kuberneteslab.dev/labs/<이름>/`에서 받습니다. 그 폴더에서 VM을 새로 만들 때
+  확인된 최신 구성이 다르면 바꿀지 1번 묻고 `k8slab up --update`로도 바꿉니다.
+
+### 바뀐 것
+
+- 기본 실습이나 시험용 실습의 폴더 안에서 그 실습의 이름으로 `up`해도 됩니다. `k8slab-cks` 폴더에서 `k8slab up cks`는
+  `k8slab up`과 같습니다. 전에는 기본 실습 폴더에서 `k8slab up default`가 그런 노드가 없다는 오류로 끝났습니다.
+- 실습을 만들기 전에 보여 주는 안내에서 IP가 같은 실습을 알리는 줄을 `The lecture labs and other k8slab labs use the same IPs. Run
+  one at a time.`으로 바꿨습니다. 기본 실습과 시험용 실습도 서로 IP가 같습니다.
+
 ## 0.2.4 (2026-12-22)
 
 ### 바뀐 것

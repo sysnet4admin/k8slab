@@ -1,0 +1,67 @@
+# The k8slab CKAD practice lab: the default lab on the Kubernetes of the current CKAD exam (1.37), plus what the exam
+# environment has: ingress-nginx, Podman (on cp-k8s, for building and saving images) and yq.
+# Helm, Metrics Server, Gateway API and a default StorageClass come from the default lab setup.
+# The lab uses the same IPs as the default lab and the lecture labs, so run only one of them at a time.
+
+[vars]
+N = 2                       # Number of workers
+k8s_minor = "1.37"          # Kubernetes of the current exam
+ctrd_minor = "2.4"          # containerd (latest patch at install time)
+calico_V = "3.33.1"         # Calico
+metallb_V = "0.16.2"        # MetalLB
+gwapi_V = "1.7.0"           # Gateway API (for NGINX Gateway Fabric)
+ngf_V = "2.9.2"             # NGINX Gateway Fabric
+metrics_V = "0.9.2"         # Metrics Server
+csi_nfs_V = "4.13.6"        # csi-driver-nfs
+helm_V = "4.3.3"            # Helm
+ingress_nginx_V = "1.15.1"  # ingress-nginx
+yq_V = "4.55.1"             # yq
+
+[lab]
+box = "sysnet4admin/Ubuntu-k8s"
+box_url = "https://box.kuberneteslab.dev/sysnet4admin/Ubuntu-k8s"
+group = "/k8slab-ckad"
+title = "CKAD practice lab (Kubernetes {k8s_minor})"
+
+#====================#
+# Control-Plane Node #
+#====================#
+[[node]]
+name = "cp-k8s"
+vm_name = "cp-k8s(k8slab-ckad)"
+hostname = "cp-k8s"
+cpus = 2
+memory = 4096
+ip = "192.168.1.10"
+ssh_port = 60010
+provision = [
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "CP"], title = "Install Kubernetes and containerd", secs = 35 },
+  { script = "controlplane_node.sh", args = ["{calico_V}"], title = "Initialize control plane and Calico", secs = 25 },
+  { script = "extra_k8s_pkgs.sh", args = ["{helm_V}", "{metallb_V}", "{gwapi_V}", "{ngf_V}", "{metrics_V}", "{csi_nfs_V}"], title = "Add MetalLB, Gateway, NFS and more", secs = 10 },
+  { script = "ckad_tools.sh", args = ["{ingress_nginx_V}", "{yq_V}"], title = "Add ingress-nginx, Podman and yq", secs = 17 },
+]
+note = """
+You can start using the cluster now
+The control plane is ready. The workers keep joining in the
+background. Open another terminal and run:
+  k8slab ssh cp-k8s
+  sudo kubectl get nodes"""
+
+#==============#
+# Worker Nodes #
+#==============#
+[[node]]
+count = "{N}"
+name = "w{i}-k8s"
+vm_name = "w{i}-k8s(k8slab-ckad)"
+hostname = "w{i}-k8s"
+cpus = 1
+memory = 2048
+ip = "192.168.1.10{i}"
+ssh_port = "6010{i}"
+provision = [
+  { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
+  { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W"], title = "Install Kubernetes and containerd", secs = 50 },
+  { script = "worker_nodes.sh", title = "Join the cluster", secs = 1 },
+]

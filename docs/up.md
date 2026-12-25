@@ -236,6 +236,59 @@ sshd에서 표준 오류가 종료 코드 뒤에 왔다). 강의 스크립트는
 - `up --update`는 묻지 않고 바꾼다. VM이 있으면 바꾸지 않고 `destroy -f`를 안내하고 기본 실습 폴더가 아니면 오류로 알린다.
 - 바꿀 때는 지금 파일을 `.k8slab/backup-<시각>/`에 복사한 뒤 템플릿 파일로 덮어쓴다. 워커 수 `N`은 이 폴더의 값을 그대로 둔다.
 
+## 시험용 실습 (`labs/cks/`, `labs/ckad/`)
+
+CKS와 CKAD 시험을 연습할 클러스터를 기본 실습과 같은 방법으로 만든다. 문제는 넣지 않고 환경만 만든다. 0.3.0에서 더했다.
+
+- 설정 파일이 없는 폴더에서 `up <실습 이름>`처럼 이름 1개를 주면 그 실습을 만든다. 실습 이름은 영문 소문자, 숫자, `-`만 받는다
+  (`default_lab::is_name`). 템플릿은 `https://k8slab.kuberneteslab.dev/labs/<이름>/`에서 받는다. 받지 못하면 실행 파일에 넣어 둔 것을
+  사용한다. 넣어 둔 것도 없는 이름이면 이 폴더에 설정 파일이 없다는 것과 함께 오류로 알린다(노드 이름을 준 것일 수 있다). 실행
+  파일에 없는 이름도 받을 수 있으면 만들므로, 실습을 더할 때 k8slab을 새로 릴리스하지 않아도 된다.
+- 새 폴더 이름은 `k8slab-<이름>`, VirtualBox 그룹은 `/k8slab-<이름>`, VM 이름은 `<노드>(k8slab-<이름>)`이다. 그룹으로 그 폴더가 어느
+  실습인지 알아본다(`default_lab::name_of`). 그래서 최신 구성 알림과 `up --update`가 기본 실습과 같은 방식으로 동작한다. 받는 주소만
+  그 실습의 것이다. 워커 수 `N`이 없는 실습(cks)은 안내에서 워커 수를 유지한다는 말을 뺀다.
+- 그 폴더 안에서 `up <그 실습 이름>`은 모든 노드를 뜻한다(`main.rs`의 `node_names`). 처음 만들 때의 명령을 그 폴더에서 다시
+  실행해도 되게 하기 위해서다. 같은 이름의 노드가 있으면 노드 이름으로 본다.
+- `init <이름>`은 그 실습의 파일만 적는다. 이름이 없으면 기본 실습이다.
+- 모든 실습은 같은 IP(192.168.1.10, 192.168.1.101~)와 SSH 포트를 사용한다. 메모리를 8~10 GB 사용해 함께 실행하지 않는 것을 전제로
+  했다. 호스트 전용 네트워크도 1개로 유지한다. 만들기 전 안내에서 한 번에 1개만 실행하라고 알린다. 같은 IP를 사용하는 다른 VM이
+  실행 중인지는 검사하지 않는다.
+- 쿠버네티스 마이너는 지금 시험의 버전으로 고정한다. 기본 실습처럼 최신 버전을 따라가지 않는다. 시험 버전이 바뀌면 템플릿의
+  `k8s_minor`와 구성 요소 버전을 올리고 실제 VM으로 확인한 뒤 main에 올린다.
+- 템플릿에 파일을 더하면 `src/default_lab.rs`의 `BUILTIN`에도 더한다(시험이 확인한다).
+
+### cks
+
+노드는 컨트롤 플레인 1대(CPU 2개, 4 GB)와 워커 2대(CPU 2개, 3 GB)다. 워커 2대의 구성이 서로 달라 `count`와 `N`을 사용하지 않는다.
+
+- CNI는 Cilium이다. NetworkPolicy와 CiliumNetworkPolicy를 함께 연습하기 위해서다. 파드 주소 범위를 172.16.0.0/16으로 지정한다.
+  Cilium의 기본 범위(10.0.0.0/8)는 VirtualBox NAT 망(10.0.2.0/24)과 겹친다. operator는 1개만 둔다. 설치 뒤에는 DaemonSet과 노드가
+  Ready가 될 때까지 기다린다(`cilium status --wait`는 화면을 다시 그리는 출력이 수백 줄 남아 사용하지 않는다).
+- Istio는 `istioctl manifest generate | kubectl apply`로 설치한다. `istioctl install`은 모든 구성 요소가 뜰 때까지 기다리는데 이때는
+  워커가 아직 없어 프로비저닝이 오래 멈춘다. minimal 프로필(istiod만)이고 istiod의 요청 자원을 CPU 100m, 메모리 256Mi로 낮춘다
+  (기본값 500m, 2048Mi는 이 크기의 노드에 무겁다).
+- Falco는 deb 패키지로 모든 노드에 설치하고 systemd 서비스 `falco-modern-bpf`로 실행한다. 설치할 때 드라이버를 묻는 대화 상자가
+  뜨지 않도록 환경 변수로 modern eBPF를 지정한다.
+- `w2-k8s`에는 쿠버네티스를 한 패치 낮게 설치한다(`k8s_pkg_cfg.sh`의 세 번째 인자 `prev`). 패키지 저장소에 있는 그 마이너의
+  패치 중 두 번째로 높은 것이다. 노드 업그레이드를 연습하기 위해서다.
+- `w1-k8s`에는 containerd 옆에 도커를 설치한다. 도커가 시작할 때 IP 포워딩을 직접 활성화하면 FORWARD 체인의 기본 정책을
+  DROP으로 바꿔 파드 통신이 차단될 수 있다. 그래서 도커를 설치하기 전에 sysctl 설정 파일로 IP 포워딩을 활성화해 둔다.
+- ingress-nginx는 공식 정적 매니페스트(cloud)로 설치하고 MetalLB가 LoadBalancer IP를 준다. Ingress와 TLS를 연습하기 위해서다.
+- etcdctl과 etcdutl은 kubeadm이 띄운 etcd 이미지의 버전과 같은 것을 받는다.
+- gVisor와 Kata Containers는 넣지 않았다.
+
+### ckad
+
+기본 실습의 스크립트를 그대로 복사하고 `ckad_tools.sh` 1개를 더했다. 같은 이름의 스크립트는 기본 실습의 것과 같게 둔다(시험이
+확인한다). 워커는 2대다.
+
+- `ckad_tools.sh`는 ingress-nginx, Podman, yq를 더한다. Podman은 Ubuntu universe 저장소에 있어 이 스크립트에서 `apt-get update`를
+  전체로 1번 한다(`k8s_pkg_cfg.sh`의 빠른 갱신은 쿠버네티스와 도커 저장소만 받는다).
+- Podman 패키지에는 CNI 설정 파일(`/etc/cni/net.d/87-podman-bridge.conflist`)이 들어 있다. Calico가 자기 설정을 적기 전에 이 파일이
+  생기면 containerd가 이 파일을 읽어 노드가 Ready가 된다. 그때 만들어진 파드(CoreDNS 등)는 Podman 브리지 주소(10.88.0.0/16)를
+  받는다. 다른 노드에서는 그 주소로 갈 수 없다. Podman은 netavark를 사용해 이 파일을 읽지 않으므로 dpkg의 `path-exclude`로
+  설치에서 뺀다.
+
 ## 진행 화면 (`src/progress.rs`)
 
 4노드는 빠른 PC에서 약 5분, 느린 PC에서 13~18분이 걸린다. 기다리는 사람이 무엇을 하는지, 얼마나 남았는지 알고 멈추지 않았다는 것을 알 수 있어야 한다.
@@ -293,7 +346,7 @@ sshd에서 표준 오류가 종료 코드 뒤에 왔다). 강의 스크립트는
 | `src/guest.rs` | 게스트에서 하는 일: 베이그런트 방식의 명령 실행, 파일 올리기, 호스트 이름, 고정 IP, 셸 프로비저닝, copy. SSH 연결은 가짜로 바꿔 시험한다 |
 | `src/state.rs` | `.k8slab/` 상태 |
 | `src/progress.rs` | 진행 화면과 로그, 단계별 시간 기록 |
-| `src/default_lab.rs` | 기본 실습: 템플릿 받기, 둘 곳 정하기, 파일 적기 |
+| `src/default_lab.rs` | 기본 실습과 시험용 실습: 템플릿 받기, 둘 곳 정하기, 파일 적기 |
 | `src/up.rs` | 흐름, 노드 상태 표, SSH 포트 선택 |
 
 - HTTP: `ureq`(rustls, ring, platform-verifier, socks-proxy), 풀기: `tar`, `flate2`, 확인: `sha2`. 모두 순수 Rust이거나 `russh`와

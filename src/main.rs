@@ -23,19 +23,24 @@ enum Cmd {
     /// Create and boot VMs from this folder's k8slabfile (or Vagrantfile); provision on the first boot
     ///
     /// In a folder without a config file, asks whether to create the default lab (4 nodes with the latest verified
-    /// Kubernetes). `k8slab up default` does the same.
+    /// Kubernetes). `k8slab up default` does the same. `k8slab up cks` and `k8slab up ckad` create the practice labs
+    /// for those exams.
     Up {
-        /// Nodes to bring up (default: all)
+        /// Nodes to bring up (default: all). In a folder without a config file: the lab to create
         names: Vec<String>,
         /// Skip provisioning
         #[arg(long)]
         no_provision: bool,
-        /// Default lab: switch to the latest verified configuration, then create the VMs (keeps the worker count)
+        /// Default and exam labs: switch to the latest verified configuration, then create the VMs
         #[arg(long)]
         update: bool,
     },
-    /// Write the default lab's k8slabfile and scripts to this folder without creating VMs
-    Init,
+    /// Write a lab's k8slabfile and scripts to this folder without creating VMs
+    Init {
+        /// Lab to write: default, cks or ckad
+        #[arg(default_value = default_lab::DEFAULT)]
+        lab: String,
+    },
     /// Shut down the VMs, powering off any VM still running after 60 seconds of graceful shutdown
     Halt {
         /// Nodes to shut down (default: all)
@@ -164,13 +169,18 @@ fn cwd() -> Result<PathBuf, String> {
     std::env::current_dir().map_err(|e| format!("failed to read the current folder: {e}"))
 }
 
-/// `up`. 설정 파일이 없는 폴더에서 이름 없이(또는 `default`로) 실행하면 기본 실습을 만들어 시작한다. 설정 파일이 있으면
-/// `default`도 노드 이름이다(define이 없는 Vagrantfile의 노드)
+/// `up`. 설정 파일이 없는 폴더에서 이름 없이 실행하면 기본 실습을, 실습 이름 1개(`default`, `cks` 등)를 주면 그 실습을 받아
+/// 만들어 시작한다. 설정 파일이 있으면 이름은 모두 노드 이름이다(`default`는 define이 없는 Vagrantfile의 노드)
 fn up_cmd(names: Vec<String>, no_provision: bool, update: bool) -> Result<(), String> {
     let cwd = cwd()?;
-    let default = names.is_empty() || names == ["default"];
-    if up::has_lab(&cwd) || !default {
+    let lab_name = match names.as_slice() {
+        [] => Some(default_lab::DEFAULT),
+        [n] if default_lab::is_name(n) => Some(n.as_str()),
+        _ => None,
+    };
+    let Some(lab_name) = lab_name.filter(|_| !up::has_lab(&cwd)) else {
         return with_lab(|e, d, l| {
+            let names = node_names(names, l);
             let fresh = latest(e, d, l, update)?;
             up::up(
                 e,
@@ -182,13 +192,15 @@ fn up_cmd(names: Vec<String>, no_provision: bool, update: bool) -> Result<(), St
                 },
             )
         });
-    }
+    };
     supported()?;
     // VirtualBox가 없으면 파일을 만들기 전에 알린다
     let env = env()?;
-    let place = default_lab::place_here(&cwd)?;
+    let place = default_lab::place_here(&cwd, lab_name)?;
     let existing = matches!(place, default_lab::Place::Existing(_));
-    let dir = default_lab::for_up(place, default_lab::URL, &ask_create, &cwd)?;
+    let ask = |notice: &str, question: &str| ask_create(lab_name, notice, question);
+    let dir = default_lab::for_up(place, default_lab::BASE, lab_name, &ask, &cwd)
+        .map_err(|e| no_lab_here(&cwd, &names, e))?;
     println!();
     let r = up::load_lab(&dir).and_then(|lab| {
         // 방금 만든 실습은 이미 최신 구성이다
@@ -212,20 +224,42 @@ fn up_cmd(names: Vec<String>, no_provision: bool, update: bool) -> Result<(), St
     r
 }
 
-/// 기본 실습 폴더에서 VM을 새로 만들기 전에 확인된 최신 구성과 비교한다(`default_lab::check_latest`). VM이 1대라도 있으면
-/// 묻지 않는다. 파일을 바꿨으면 다시 읽은 실습을 돌려준다
+/// 받아서 만든 실습의 폴더에서 그 실습의 이름을 주면(`k8slab-cks` 폴더에서 `k8slab up cks`) 모든 노드로 본다. 처음 만들 때의
+/// 명령을 그 폴더에서 다시 실행해도 되게 하기 위해서다. 같은 이름의 노드가 있으면 노드 이름이다
+fn node_names(names: Vec<String>, lab: &lab::Lab) -> Vec<String> {
+    match names.as_slice() {
+        [n] if default_lab::name_of(lab) == Some(n) && lab.nodes.iter().all(|x| &x.name != n) => {
+            Vec::new()
+        }
+        _ => names,
+    }
+}
+
+/// 실습 이름을 주었는데 그런 실습을 받지 못했으면 노드 이름을 준 것일 수 있으므로 설정 파일이 없다는 것도 함께 알린다
+fn no_lab_here(cwd: &Path, names: &[String], e: String) -> String {
+    match names.is_empty() || !e.starts_with("could not download a lab named") {
+        true => e,
+        false => format!(
+            "No k8slabfile or Vagrantfile in {}, and {e} Run this command in a lab folder or name one of the labs.",
+            cwd.display()
+        ),
+    }
+}
+
+/// 받아서 만든 실습의 폴더에서 VM을 새로 만들기 전에 확인된 최신 구성과 비교한다(`default_lab::check_latest`). VM이 1대라도
+/// 있으면 묻지 않는다. 파일을 바꿨으면 다시 읽은 실습을 돌려준다
 fn latest(
     env: &up::Env<vbox::VBoxManage>,
     dir: &Path,
     lab: &lab::Lab,
     update: bool,
 ) -> Result<Option<lab::Lab>, String> {
-    if lab.group.as_deref() != Some(default_lab::GROUP) {
+    let Some(name) = default_lab::name_of(lab) else {
         return match update {
-            true => Err("`--update` works only in a default lab folder.".into()),
+            true => Err("`--update` works only in the folder of a default or exam lab.".into()),
             false => Ok(None),
         };
-    }
+    };
     let state = k8slab::state::State::load(dir)?;
     for node in &lab.nodes {
         if up::existing_vm(env, &state, node)?.is_some() {
@@ -239,26 +273,34 @@ fn latest(
             };
         }
     }
-    if default_lab::check_latest(dir, default_lab::URL, update, &ask_once)? {
+    let url = default_lab::url(default_lab::BASE, name);
+    if default_lab::check_latest(dir, &url, update, &ask_once)? {
         up::load_lab(dir).map(Some)
     } else {
         Ok(None)
     }
 }
 
-fn init() -> Result<(), String> {
+fn init(lab: &str) -> Result<(), String> {
     let cwd = cwd()?;
     if up::has_lab(&cwd) {
         return Err("This folder already has a k8slabfile or Vagrantfile.".into());
     }
-    let place = default_lab::place_here(&cwd)?;
-    let (dir, t) = default_lab::for_init(place, default_lab::URL, &ask_create, &cwd)?;
+    if !default_lab::is_name(lab) {
+        return Err(format!(
+            "`{lab}` is not a lab name. Labs: {}.",
+            default_lab::builtin_names().join(", ")
+        ));
+    }
+    let place = default_lab::place_here(&cwd, lab)?;
+    let ask = |notice: &str, question: &str| ask_create(lab, notice, question);
+    let (dir, t) = default_lab::for_init(place, default_lab::BASE, lab, &ask, &cwd)?;
     if let Some(e) = &t.fallback {
         println!(
             "Could not download the latest configuration, so using the built-in one.\n  ({e})\n"
         );
     }
-    println!("Created the default lab files in {}:", dir.display());
+    println!("Created the {lab} lab files in {}:", dir.display());
     for (name, _) in &t.files {
         println!("  {name}");
     }
@@ -283,16 +325,25 @@ fn below(dir: &Path, cwd: &Path) -> Option<String> {
     (dir != cwd).then(|| dir.strip_prefix(cwd).unwrap_or(dir).display().to_string())
 }
 
-/// 기본 실습을 만들지 묻는다. 엉뚱한 폴더에서 실수로 실행해도 만들지 않도록 기본은 아니오다
-fn ask_create(notice: &str, question: &str) -> Result<bool, String> {
+/// 실습을 만들지 묻는다. 엉뚱한 폴더에서 실수로 실행해도 만들지 않도록 기본은 아니오다
+fn ask_create(lab: &str, notice: &str, question: &str) -> Result<bool, String> {
     use std::io::IsTerminal;
     println!("{notice}\n");
     if !std::io::stdin().is_terminal() {
-        return Err("Did not create the lab because input is not a terminal. Run `k8slab init` in an empty folder, \
-                    then run `k8slab up`."
-            .into());
+        return Err(format!(
+            "Did not create the lab because input is not a terminal. Run `{}` in an empty folder, then run `k8slab up`.",
+            init_command(lab)
+        ));
     }
     yes(question)
+}
+
+/// 그 실습의 파일만 만드는 명령
+fn init_command(lab: &str) -> String {
+    match lab == default_lab::DEFAULT {
+        true => "k8slab init".into(),
+        false => format!("k8slab init {lab}"),
+    }
 }
 
 /// 이미 만든 기본 실습을 최신 구성으로 바꿀지 묻는다. 입력이 터미널이 아니면 안내만 보여 준다
@@ -333,7 +384,7 @@ fn main() -> ExitCode {
             no_provision,
             update,
         } => done(up_cmd(names, no_provision, update)),
-        Cmd::Init => done(init()),
+        Cmd::Init { lab } => done(init(&lab)),
         Cmd::Halt { names, force } => {
             done(with_lab(|e, d, l| manage::halt(e, d, l, &names, force)))
         }
@@ -683,8 +734,9 @@ fn read(path: &Path) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_bind, Cli};
+    use super::{can_bind, init_command, node_names, Cli};
     use clap::{error::ErrorKind, CommandFactory, Parser};
+    use k8slab::lab;
     use std::io::Read;
     use std::net::{TcpListener, TcpStream};
 
@@ -696,6 +748,22 @@ mod tests {
         );
         assert_eq!(super::sentence("VM not found."), "VM not found.");
         assert_eq!(super::sentence(""), "");
+    }
+
+    #[test]
+    fn lab_name_in_its_own_folder_means_every_node() {
+        let cks = lab::parse(include_str!("../labs/cks/k8slabfile")).unwrap();
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(node_names(v(&["cks"]), &cks), v(&[]));
+        assert_eq!(node_names(v(&["w1-k8s"]), &cks), v(&["w1-k8s"]));
+        assert_eq!(node_names(v(&["ckad"]), &cks), v(&["ckad"]));
+        assert_eq!(
+            node_names(v(&["cks", "w1-k8s"]), &cks),
+            v(&["cks", "w1-k8s"])
+        );
+        assert_eq!(node_names(v(&[]), &cks), v(&[]));
+        assert_eq!(init_command("default"), "k8slab init");
+        assert_eq!(init_command("cks"), "k8slab init cks");
     }
 
     #[test]

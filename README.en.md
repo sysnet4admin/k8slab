@@ -56,6 +56,12 @@ With the box already downloaded, it took about 2.5 minutes on an Apple Silicon M
 Helm. Kubernetes and containerd get the newest patch of the minor version at install time. The default lab uses the same
 IPs as the lecture labs, so do not run both at the same time.
 
+Exam practice labs (k8slab 0.3.0 or later): run `k8slab up cks` or `k8slab up ckad` in an empty folder. Each builds a 3-node cluster on the
+Kubernetes version of the current exam (1.37). The cks lab (10 GB of memory) has Cilium, Istio, Falco, kube-bench, Trivy,
+bom, kubesec, KubeLinter, ingress-nginx, Docker on one worker, and one worker with Kubernetes one patch behind for upgrade
+practice. The ckad lab (8 GB) is the default lab with two workers plus ingress-nginx, Podman and yq. They contain no exam
+questions. All labs use the same IPs, so run one at a time.
+
 Lecture labs: in a folder with a Vagrantfile, run `k8slab` where the lecture says `vagrant`.
 
 ```bash
@@ -67,8 +73,9 @@ k8slab up
 
 ```bash
 k8slab up [name...] [--no-provision]      # create, boot and provision the VMs (provisioning runs once)
-k8slab up --update                        # default lab: switch to the latest verified configuration, then create
-k8slab init                               # write the default lab's k8slabfile and scripts without creating VMs
+k8slab up cks                             # in an empty folder: create an exam practice lab (cks or ckad)
+k8slab up --update                        # default and exam labs: switch to the latest verified configuration, then create
+k8slab init [lab]                         # write a lab's k8slabfile and scripts without creating VMs (default, cks, ckad)
 k8slab status [name...]
 k8slab ssh <name> [-c "command"]
 k8slab halt [name...] [-f]

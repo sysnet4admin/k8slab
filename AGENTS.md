@@ -22,7 +22,7 @@ k8slab은 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버�
   리다이렉트로 이 저장소 main 브랜치의 `install.sh`, `install.ps1`을 가리킨다. 그래서 main의 설치 스크립트 2개는 늘 동작하는 상태로 둔다.
   CI의 macOS와 Windows `test` 작업이 설치 스크립트 2개도 시험한다(작업을 나누면 macOS 러너를 2대 기다려야 한다).
 - 기본 실습 템플릿(`labs/default/`)도 main의 것을 k8slab이 곧바로 받아 사용한다. 버전을 바꾸면 실제 VM으로 4노드를 확인한 뒤
-  main에 올린다. 시험용 실습 템플릿(`labs/cks/`, `labs/ckad/`)도 같다. 쿠버네티스 마이너는 지금 시험의 버전으로 고정한다.
+  main에 올린다. 시험용 실습 템플릿(`labs/cks/`, `labs/ckad/`, `labs/cka/`)도 같다. 쿠버네티스 마이너는 지금 시험의 버전으로 고정한다.
 
 ## 설정 파일
 
@@ -76,7 +76,7 @@ Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용�
 | `src/` | 명령(`main.rs`, `up.rs`, `manage.rs`, `sshcmd.rs`), VirtualBox(`vbox.rs`), box(`boxes.rs`), 게스트 작업(`guest.rs`, `ssh.rs`), 노드 상태(`state.rs`), Vagrantfile 해석기(`vagrantfile/`) |
 | `src/lab/` | 실습 환경 모델(`mod.rs`), k8slabfile 읽기, 펼치기, 작성(`k8slabfile.rs`, `placeholder.rs`), Vagrantfile을 모델로 바꾸기(`from_vagrant.rs`)와 k8slabfile로 옮기기(`convert.rs`) |
 | `labs/default/` | 기본 실습 템플릿(`up default`, `init`). main의 것을 k8slab이 받아 사용하고 릴리스할 때의 것은 실행 파일에 넣는다(`src/default_lab.rs`) |
-| `labs/cks/`, `labs/ckad/` | 시험용 실습 템플릿(`up cks`, `up ckad`, `init <이름>`). 받는 방법은 기본 실습과 같다. `labs/ckad/`에서 기본 실습과 이름이 같은 스크립트는 내용도 같게 둔다 |
+| `labs/cks/`, `labs/ckad/`, `labs/cka/` | 시험용 실습 템플릿(`up cks`, `up ckad`, `up cka`, `init <이름>`). 받는 방법은 기본 실습과 같다. `labs/ckad/`와 `labs/cka/`에서 기본 실습과 이름이 같은 스크립트는 내용도 같게 둔다(`labs/cka/k8s_pkg_cfg.sh`만 다르다) |
 | `install.sh`, `install.ps1` | 설치 스크립트(macOS, Windows). Releases에서 받아 SHA-256을 확인하고 `~/.k8slab/bin`에 둔 뒤 PATH에 더한다 |
 | `tests/` | 해석기와 oracle 비교(`fixtures.rs`, 시험 자료 `fixtures/`), 변환 시험과 골든 파일(`convert.rs`, `golden/`), 실제 sshd 시험(`ssh.rs`) |
 | `docs/` | `up`과 나머지 명령의 설계 |

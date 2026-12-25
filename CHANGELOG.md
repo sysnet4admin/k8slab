@@ -7,11 +7,13 @@
 
 ### 더한 것
 
-- 시험용 실습을 더했습니다. 설정 파일이 없는 폴더에서 `k8slab up cks`나 `k8slab up ckad`를 실행하면 CKS, CKAD 시험을 연습할
-  클러스터(VM 3대)를 만듭니다. 쿠버네티스는 지금 시험의 버전(1.37)이고 시험 문제는 들어 있지 않습니다.
+- 시험용 실습을 더했습니다. 설정 파일이 없는 폴더에서 `k8slab up cks`, `k8slab up ckad`, `k8slab up cka`를 실행하면 CKS, CKAD,
+  CKA 시험을 연습할 클러스터(VM 3대)를 만듭니다. 쿠버네티스는 지금 시험의 버전(1.37)이고 시험 문제는 들어 있지 않습니다.
   - cks(메모리 10 GB): Cilium, Istio, Falco, kube-bench, Trivy, bom, kubesec, KubeLinter, ingress-nginx, etcdctl을 설치합니다.
     워커 1대에는 도커를 설치하고 다른 1대에는 쿠버네티스를 한 패치 낮게 설치합니다.
   - ckad(메모리 8 GB): 기본 실습에서 워커를 2대로 줄이고 ingress-nginx, Podman, yq를 더했습니다.
+  - cka(메모리 8 GB): 기본 실습에서 워커를 2대로 줄이고 모든 노드에 쿠버네티스를 한 패치 낮게 설치합니다. ingress-nginx, etcdctl,
+    etcdutl을 더했습니다.
 - `k8slab init`이 실습 이름을 받습니다. `k8slab init cks`는 cks 실습의 k8slabfile과 스크립트만 만듭니다. 이름이 없으면 전처럼
   기본 실습입니다.
 - 시험용 실습도 기본 실습처럼 구성을 `https://k8slab.kuberneteslab.dev/labs/<이름>/`에서 받습니다. 그 폴더에서 VM을 새로 만들 때

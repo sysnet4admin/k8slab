@@ -23,8 +23,8 @@ enum Cmd {
     /// Create and boot VMs from this folder's k8slabfile (or Vagrantfile); provision on the first boot
     ///
     /// In a folder without a config file, asks whether to create the default lab (4 nodes with the latest verified
-    /// Kubernetes). `k8slab up default` does the same. `k8slab up cks` and `k8slab up ckad` create the practice labs
-    /// for those exams.
+    /// Kubernetes). `k8slab up default` does the same. `k8slab up cks`, `k8slab up ckad` and `k8slab up cka` create
+    /// the practice labs for those exams.
     Up {
         /// Nodes to bring up (default: all). In a folder without a config file: the lab to create
         names: Vec<String>,
@@ -37,7 +37,7 @@ enum Cmd {
     },
     /// Write a lab's k8slabfile and scripts to this folder without creating VMs
     Init {
-        /// Lab to write: default, cks or ckad
+        /// Lab to write: default, cks, ckad or cka
         #[arg(default_value = default_lab::DEFAULT)]
         lab: String,
     },

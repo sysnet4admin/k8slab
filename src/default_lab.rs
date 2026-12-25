@@ -1,4 +1,4 @@
-//! 받아서 만드는 실습: 기본 실습(`default`)과 시험용 실습(`cks`, `ckad`). 설정 파일이 없는 폴더에서 `up`(`up default`도 같다)이나
+//! 받아서 만드는 실습: 기본 실습(`default`)과 시험용 실습(`cks`, `ckad`, `cka`). 설정 파일이 없는 폴더에서 `up`(`up default`도 같다)이나
 //! `up <실습 이름>`을 하면 템플릿을 받아 그 폴더에 적고 그것으로 `up`한다. `init`은 적기만 한다. 설계는 `docs/up.md`의
 //! "기본 실습"과 "시험용 실습"에 있다.
 
@@ -97,6 +97,19 @@ const BUILTIN: &[(&str, &[(&str, &str)])] = &[
             "controlplane_node.sh",
             "extra_k8s_pkgs.sh",
             "ckad_tools.sh",
+            "worker_nodes.sh",
+        ),
+    ),
+    (
+        "cka",
+        lab_files!(
+            "cka",
+            "k8slabfile",
+            "k8s_env_build.sh",
+            "k8s_pkg_cfg.sh",
+            "controlplane_node.sh",
+            "extra_k8s_pkgs.sh",
+            "cka_tools.sh",
             "worker_nodes.sh",
         ),
     ),
@@ -707,8 +720,8 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
     /// 실행 파일에 넣는 파일이 k8slabfile에 적힌 것과 같다. 스크립트를 더하면 [`BUILTIN`]에도 더해야 한다
     #[test]
     fn builtin_has_every_file() {
-        assert_eq!(builtin_names(), ["default", "cks", "ckad"]);
-        for (name, nodes) in [("default", 4), ("cks", 3), ("ckad", 3)] {
+        assert_eq!(builtin_names(), ["default", "cks", "ckad", "cka"]);
+        for (name, nodes) in [("default", 4), ("cks", 3), ("ckad", 3), ("cka", 3)] {
             let t = builtin(name).unwrap();
             let mut want = vec![CONFIG.to_string()];
             want.extend(sources(&t.lab).unwrap());
@@ -732,19 +745,30 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         assert!(builtin("nolab").is_none());
     }
 
-    /// ckad는 기본 실습에 스크립트 1개를 더한 것이다. 같은 이름의 스크립트는 기본 실습의 것과 같게 둔다
+    /// ckad와 cka는 기본 실습에 스크립트를 더한 것이다. 같은 이름의 스크립트는 기본 실습의 것과 같게 둔다. cka의
+    /// `k8s_pkg_cfg.sh`만 한 패치 낮게 설치하는 인자를 더해 다르다
     #[test]
-    fn ckad_shares_the_default_scripts() {
-        let (default, ckad) = (builtin("default").unwrap(), builtin("ckad").unwrap());
-        for (name, text) in &default.files[1..] {
-            let same = ckad.files.iter().find(|f| &f.0 == name).map(|f| &f.1);
-            assert_eq!(same, Some(text), "{name}");
+    fn ckad_and_cka_share_the_default_scripts() {
+        let default = builtin("default").unwrap();
+        for (lab, differs) in [("ckad", None), ("cka", Some("k8s_pkg_cfg.sh"))] {
+            let t = builtin(lab).unwrap();
+            for (name, text) in &default.files[1..] {
+                let found = t.files.iter().find(|f| &f.0 == name).map(|f| &f.1);
+                if differs == Some(name.as_str()) {
+                    assert!(
+                        found.is_some_and(|f| f != text && f.contains("= prev")),
+                        "{lab}: {name}"
+                    );
+                } else {
+                    assert_eq!(found, Some(text), "{lab}: {name}");
+                }
+            }
         }
     }
 
     #[test]
     fn lab_names() {
-        for ok in ["default", "cks", "ckad", "k8s-1"] {
+        for ok in ["default", "cks", "ckad", "cka", "k8s-1"] {
             assert!(is_name(ok), "{ok}");
         }
         for bad in ["", "CKS", "cp-k8s-1.35.0", "-x", "a/b", "../x", "a b"] {
@@ -790,7 +814,7 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
                 e.starts_with("could not download a lab named `demo` (") && e.contains(why),
                 "{e}"
             );
-            assert!(e.ends_with("Labs: default, cks, ckad."), "{e}");
+            assert!(e.ends_with("Labs: default, cks, ckad, cka."), "{e}");
         }
     }
 

@@ -95,8 +95,8 @@ k8slab destroy [이름...] [-f]             # VM과 디스크를 지웁니다
 k8slab snapshot save [이름] <스냅숏> [-f]
 k8slab snapshot restore [이름] <스냅숏> [--no-provision] [--no-start]
 k8slab snapshot list [이름...]
-k8slab up cks             # 빈 폴더에서 시험용 실습(cks, ckad)을 만들어 시작합니다(0.3.0부터)
-k8slab init [실습]        # 기본 실습(또는 cks, ckad)의 k8slabfile과 스크립트만 만듭니다
+k8slab up cks             # 빈 폴더에서 시험용 실습(cks, ckad, cka)을 만들어 시작합니다(0.3.0부터)
+k8slab init [실습]        # 기본 실습(또는 cks, ckad, cka)의 k8slabfile과 스크립트만 만듭니다
 k8slab up --update        # 기본 실습과 시험용 실습 폴더의 파일을 확인된 최신 구성으로 바꾼 뒤 만듭니다
 k8slab convert            # 이 폴더의 Vagrantfile을 k8slabfile로 바꿉니다
 k8slab convert --check    # k8slabfile과 Vagrantfile이 같은 실습 환경을 만드는지 확인합니다
@@ -271,12 +271,13 @@ Rebuild with the latest configuration? [y/N]
 
 ## 시험용 실습
 
-CKS와 CKAD 시험을 연습할 클러스터입니다. 빈 폴더에서 아래 명령을 실행하면 기본 실습처럼 구성을 보여 주고 만들지 묻습니다.
+CKS, CKAD, CKA 시험을 연습할 클러스터입니다. 빈 폴더에서 아래 명령을 실행하면 기본 실습처럼 구성을 보여 주고 만들지 묻습니다.
 시험 문제는 들어 있지 않고 환경만 만듭니다. k8slab 0.3.0부터 사용할 수 있습니다(`k8slab -v`로 버전을 확인합니다).
 
 ```bash
 k8slab up cks      # CKS: VM 3대, 메모리 10 GB
 k8slab up ckad     # CKAD: VM 3대, 메모리 8 GB
+k8slab up cka      # CKA: VM 3대, 메모리 8 GB
 ```
 
 쿠버네티스는 지금 시험의 버전(1.37)에 맞춥니다. 시험 버전이 바뀌면 VM으로 확인한 뒤 구성을 올립니다. 기본 실습, 강의 실습과
@@ -317,9 +318,22 @@ IP가 같으므로 한 번에 1개만 실행합니다. 다른 실습은 그 폴�
 
 Apple Silicon Mac(M2)에서 box를 받아 둔 상태로 약 2분 15초 걸렸습니다.
 
+### cka
+
+기본 실습에서 워커를 2대로 줄이고 아래처럼 바꾼 구성입니다. Helm, Metrics Server, Gateway API(NGINX Gateway Fabric), 기본
+StorageClass는 기본 실습과 같습니다.
+
+| 바꾼 것 | 내용 |
+|---|---|
+| 쿠버네티스 패치 | 모든 노드에 그 마이너의 최신보다 한 패치 낮은 버전을 설치합니다. 컨트롤 플레인부터 `kubeadm upgrade`로 올리는 연습을 합니다 |
+| ingress-nginx | IngressClass `nginx`. NGINX Gateway Fabric과 따로 LoadBalancer IP를 받습니다 |
+| etcdctl, etcdutl | 컨트롤 플레인에 클러스터의 etcd와 같은 버전을 설치합니다 |
+
+Apple Silicon Mac(M2)에서 box를 받아 둔 상태로 약 1분 45초 걸렸습니다.
+
 ### 기본 실습과의 공통점
 
-- 파일을 만드는 곳을 정하는 규칙이 같습니다. 새 폴더의 이름은 `k8slab-cks`, `k8slab-ckad`입니다. 그 폴더 안에서는 `k8slab up`만
+- 파일을 만드는 곳을 정하는 규칙이 같습니다. 새 폴더의 이름은 `k8slab-cks`, `k8slab-ckad`, `k8slab-cka`입니다. 그 폴더 안에서는 `k8slab up`만
   실행해도 되고 `k8slab up cks`도 같은 뜻입니다.
 - `k8slab init cks`는 파일만 만듭니다.
 - 구성은 `https://k8slab.kuberneteslab.dev/labs/<이름>/`(이 저장소의 `labs/<이름>/`)에서 받습니다. 받지 못하면 k8slab에 들어 있는

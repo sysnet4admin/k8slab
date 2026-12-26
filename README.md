@@ -466,6 +466,33 @@ provision = [
 실습 VM은 `sysnet4admin/Ubuntu-k8s` box를 사용합니다. 처음 `up`할 때 `https://box.kuberneteslab.dev`에서 호스트에 맞는 box(amd64나
 arm64, 약 1 GB)를 받아 `~/.k8slab/boxes/`에 둡니다. 베이그런트로 받아 둔 box가 있으면 다시 받지 않고 그 box를 사용합니다.
 
+### 기본 이미지
+
+k8slab은 box를 VirtualBox에 VM 1대로 가져와 기본 이미지로 두고 관리합니다. 실습 VM은 모두 이 기본 이미지의 디스크를 연결
+복제(linked clone)해서 만듭니다. 실습 VM의 디스크에는 바뀐 부분만 저장하고 나머지는 기본 이미지의 디스크를 읽습니다. 그래서 VM마다
+디스크 전체를 복사하지 않고 box도 1번만 가져옵니다.
+
+| 항목 | 내용 |
+|---|---|
+| 이름 | `Ubuntu-k8s-<box 버전>-<amd64나 arm64>-base(k8slab)`. 지금은 `Ubuntu-k8s-1.0.0-amd64-base(k8slab)`(Apple Silicon Mac은 `arm64`)입니다 |
+| 있는 곳 | VirtualBox의 `k8slab-base` 그룹. 파일은 VirtualBox의 VM 폴더(기본값은 홈 폴더의 `VirtualBox VMs`) 아래 `k8slab-base`에 있습니다 |
+| 크기 | 약 3 GB(arm64 기준). CPU와 메모리는 사용하지 않습니다. 부팅하지 않는 VM입니다 |
+| 개수 | box 버전과 아키텍처마다 1개입니다. 지금 box는 1.0.0 하나이므로 1개입니다 |
+
+- 기본 이미지는 커지지 않습니다. 부팅하지 않고 스냅숏 `base`로 고정해 두어 디스크 파일이 바뀌지 않습니다. 사용하면서 커지는 것은
+  실습 VM의 디스크이고 `k8slab destroy`로 지워집니다.
+- 0.3.1부터 VirtualBox 관리자 창의 VM 목록에는 보이지 않습니다. 직접 다룰 VM이 아니기 때문입니다. `VBoxManage list vms`에는 보입니다.
+  관리자 창에서도 보려면 `VBoxManage setextradata "<이름>" GUI/HideFromManager false`를 실행합니다.
+- `up`이 끝난 뒤에도 실습 VM이 계속 사용합니다. 실습 VM이 있는 동안에는 지우면 안 됩니다. 그때 지우면 VirtualBox가 디스크는
+  남기고 등록만 지웁니다. 실습 VM은 그대로 켜집니다. 0.3.1부터는 다음에 VM을 새로 만드는 `up`이 기본 이미지를 다시 등록합니다.
+- `destroy`는 기본 이미지를 지우지 않습니다. 여러 실습 폴더가 함께 사용하고 다음 `up`에서 box를 다시 가져오지 않기 위해서입니다.
+- k8slab으로 만든 VM을 모두 `destroy`한 뒤에는 지워도 됩니다. 다음 `up`이 받아 둔 box에서 다시 가져옵니다.
+
+  ```bash
+  VBoxManage list vms                                                    # 이름이 -base(k8slab)로 끝나는 VM
+  VBoxManage unregistervm "Ubuntu-k8s-1.0.0-amd64-base(k8slab)" --delete
+  ```
+
 ## 지원 범위
 
 - box: `sysnet4admin/Ubuntu-k8s`

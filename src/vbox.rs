@@ -380,6 +380,49 @@ impl<R: Runner> Vbox<R> {
         .map(|_| ())
     }
 
+    /// VirtualBox가 VM 폴더를 만드는 곳(`list systemproperties`의 "Default machine folder")
+    pub fn machine_folder(&self) -> Result<Option<PathBuf>, String> {
+        let out = self.must(&["list", "systemproperties"])?;
+        Ok(out
+            .lines()
+            .find_map(|l| l.strip_prefix("Default machine folder:"))
+            .map(|v| PathBuf::from(v.trim()))
+            .filter(|p| !p.as_os_str().is_empty()))
+    }
+
+    /// VirtualBox에 등록된 디스크(`list hdds`)
+    pub fn disks(&self) -> Result<Vec<Disk>, String> {
+        Ok(parse_disks(&self.must(&["list", "hdds"])?))
+    }
+
+    /// 설정 파일(.vbox)로 VM을 다시 등록한다
+    pub fn register(&self, cfg: &str) -> Result<(), String> {
+        self.must(&["registervm", cfg]).map(|_| ())
+    }
+
+    /// VM의 등록만 지운다(파일은 둔다)
+    pub fn unregister(&self, vm: &str) -> Result<(), String> {
+        self.must(&["unregistervm", vm]).map(|_| ())
+    }
+
+    /// 디스크를 목록에서 뺀다(파일은 둔다)
+    pub fn close_disk(&self, uuid: &str) -> Result<(), String> {
+        self.must(&["closemedium", "disk", uuid]).map(|_| ())
+    }
+
+    /// VM에 적어 둔 값(`getextradata`). 없으면("No value set!") None이다
+    pub fn extradata(&self, vm: &str, key: &str) -> Result<Option<String>, String> {
+        let out = self.must(&["getextradata", vm, key])?;
+        Ok(out
+            .lines()
+            .find_map(|l| l.strip_prefix("Value: "))
+            .map(|v| v.trim().to_string()))
+    }
+
+    pub fn set_extradata(&self, vm: &str, key: &str, value: &str) -> Result<(), String> {
+        self.must(&["setextradata", vm, key, value]).map(|_| ())
+    }
+
     pub fn has_snapshot(&self, vm: &str, snapshot: &str) -> Result<bool, String> {
         Ok(self.snapshots(vm)?.iter().any(|s| s == snapshot))
     }
@@ -528,6 +571,62 @@ fn parse_version(s: &str) -> Result<(u32, u32), String> {
             s.trim()
         )),
     }
+}
+
+/// VirtualBox에 등록된 디스크 1개
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disk {
+    pub uuid: String,
+    /// 차이만 저장하는 디스크이면 그 원본의 UUID
+    pub parent: Option<String>,
+    /// `created`(정상), `inaccessible`(파일이 없음) 등
+    pub state: String,
+    pub location: PathBuf,
+}
+
+impl Disk {
+    /// 파일이 있고 읽을 수 있는 디스크인지. 실행 중인 VM이 읽고 있으면 `locked`로 나온다
+    pub fn usable(&self) -> bool {
+        self.state == "created" || self.state.starts_with("locked")
+    }
+
+    /// 이 디스크가 `dir` 안의 디스크에서 이어진 것(그 디스크 자신이거나 연결 복제의 차이 디스크)인지
+    pub fn descends_from(&self, dir: &Path, all: &[Disk]) -> bool {
+        let mut d = Some(self);
+        // 고리가 있어도 끝나도록 디스크 수만큼만 올라간다
+        for _ in 0..=all.len() {
+            let Some(x) = d else { return false };
+            if x.location.starts_with(dir) {
+                return true;
+            }
+            d = x
+                .parent
+                .as_ref()
+                .and_then(|p| all.iter().find(|y| &y.uuid == p));
+        }
+        false
+    }
+}
+
+/// `list hdds`의 출력. 디스크마다 `UUID:`, `Parent UUID:`(없으면 base), `State:`, `Location:` 줄이 있고 빈 줄로 나뉜다
+fn parse_disks(s: &str) -> Vec<Disk> {
+    s.replace("\r\n", "\n")
+        .split("\n\n")
+        .filter_map(|block| {
+            let field = |name: &str| {
+                block
+                    .lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .map(|v| v.trim().to_string())
+            };
+            Some(Disk {
+                uuid: field("UUID:")?,
+                parent: field("Parent UUID:").filter(|p| p != "base"),
+                state: field("State:").unwrap_or_default(),
+                location: PathBuf::from(field("Location:")?),
+            })
+        })
+        .collect()
 }
 
 /// `"이름" {UUID}` 줄들
@@ -686,6 +785,40 @@ fn parse_bridged(s: &str) -> Vec<Bridged> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_disks_and_finds_linked_clones() {
+        let out = "UUID:           d69b\nParent UUID:    base\nState:          created\nType:           normal (base)\n\
+            Location:       /vms/k8slab-base/b(k8slab)/disk001.vmdk\nStorage format: VMDK\nCapacity:       51200 MBytes\n\
+            Encryption:     disabled\n\nUUID:           c0a7\nParent UUID:    d69b\nState:          created\n\
+            Type:           normal (differencing)\nLocation:       /vms/k8slab-base/b(k8slab)/Snapshots/{c0a7}.vmdk\n\n\
+            UUID:           b730\nParent UUID:    c0a7\nState:          inaccessible\n\
+            Location:       /vms/k8slab-default/cp-k8s(k8slab-default)/Snapshots/{b730}.vmdk\n\n\
+            UUID:           a6cc\nParent UUID:    base\nState:          created\nLocation:       /vms/other/disk001.vmdk\n";
+        let disks = parse_disks(out);
+        assert_eq!(disks.len(), 4);
+        assert_eq!(
+            (
+                disks[0].uuid.as_str(),
+                &disks[0].parent,
+                disks[0].state.as_str()
+            ),
+            ("d69b", &None, "created")
+        );
+        assert_eq!(disks[2].parent.as_deref(), Some("c0a7"));
+        assert_eq!(disks[2].state, "inaccessible");
+        assert!(disks[0].usable() && !disks[2].usable());
+        let running = Disk {
+            state: "locked read".into(),
+            ..disks[0].clone()
+        };
+        assert!(running.usable());
+        let dir = Path::new("/vms/k8slab-base/b(k8slab)");
+        // 기본 VM의 디스크, 그 스냅숏, 연결 복제한 VM의 디스크는 이어져 있고 다른 VM의 디스크는 아니다
+        let from: Vec<bool> = disks.iter().map(|d| d.descends_from(dir, &disks)).collect();
+        assert_eq!(from, [true, true, true, false]);
+        assert!(parse_disks("").is_empty());
+    }
 
     #[test]
     fn prunes_only_old_virtualbox_logs() {

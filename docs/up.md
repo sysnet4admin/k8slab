@@ -62,7 +62,17 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
 4. 노드마다 VM을 찾는다("노드 상태"). 다른 곳이 만든 같은 이름의 VM이 있으면 네트워크와 box를 건드리기 전에 멈춘다.
 5. box와 기본 VM: 새로 만들 노드가 있을 때만 준비한다(베이그런트도 VM이 없을 때만 box를 찾는다). 그래서 box를 지워도 이미 만든 VM은
    부팅된다. box를 버전과 아키텍처마다 1번만 가져온다(`VBoxManage import`). 이름은 `Ubuntu-k8s-<버전>-<아키텍처>-base(k8slab)`, 그룹은
-   `/k8slab-base`, 스냅숏 `base`를 만든다. 기본 VM은 부팅하거나 지우지 않는다. 스냅숏이 없으면 다시 만든다.
+   `/k8slab-base`, 스냅숏 `base`를 만든다. 기본 VM은 부팅하거나 지우지 않는다. 스냅숏이 없으면 다시 만든다. 기본 VM은 VirtualBox
+   관리자 창의 목록에서 숨긴다(VM의 extradata `GUI/HideFromManager`, 0.3.1). 직접 다룰 VM이 아닌데 목록에 보여 정리해 달라는 요청이
+   있었다. 값이 이미 있으면 그대로 둔다. 화면 표시일 뿐이라 실패해도 계속한다. 이전 버전이 만든 기본 VM은 다음에 노드를 만들 때 숨긴다.
+   - 기본 VM의 등록이 없는데 그 폴더(VirtualBox의 VM 폴더 아래 `k8slab-base/<이름>`)가 남아 있으면 가져오기가 "already exists"로
+     실패한다. 그래서 가져오기 전에 정리한다(`recover_base`, 0.3.1). 이 상태가 되는 경우는 3가지다. 실습 VM이 있을 때 기본 VM을
+     지우면 VirtualBox는 디스크에 차이 디스크가 딸려 있어 디스크는 남기고 등록만 지운다(현재 상태 디스크는 지운다). 그 뒤 마지막
+     실습 VM을 지우면 VirtualBox가 기본 디스크도 지우고 설정 파일만 남는다. 가져오다 중단해도 파일이 남는다.
+   - 설정 파일과 디스크가 있으면 `registervm`으로 다시 등록한다. 지워진 현재 상태 디스크는 스냅숏 `base`로 되돌려 다시 만든다. 실습
+     VM의 디스크는 스냅숏의 디스크에서 이어져 있어 영향이 없다. 실행 중인 VM이 읽고 있는 디스크는 `locked`로 나오며 정상으로 본다.
+   - 그 밖에는 그 폴더의 디스크를 목록에서 빼고(`closemedium`) 폴더를 지운 뒤 가져온다. 다른 VM의 디스크가 그 폴더의 디스크에서
+     이어져 있으면(`list hdds`의 Parent UUID) 지우지 않고 오류로 알린다.
 6. 노드 VM 만들기: 복제 직전에 VM 이름을 상태에 적고 `clonevm --snapshot base --options link --register`. NIC1 MAC을 box의 값으로
    맞춘다(`action/match_mac_address.rb`, 만들 때 1번). 복제가 실패하면 VM과 기록을 지운다.
 7. 부팅(VM이 멈춰 있을 때). 베이그런트는 부팅할 때마다 아래를 다시 적용한다(`action.rb`의 `action_boot`). 그래서 k8slabfile의 CPU나

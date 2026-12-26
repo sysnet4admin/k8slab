@@ -344,19 +344,117 @@ fn widen_host_only_net<R: Runner>(
     Ok(())
 }
 
+/// VirtualBox 관리자 창의 VM 목록에서 숨기는 값(VM의 extradata). VBoxManage와 VirtualBox의 동작에는 영향이 없다
+const HIDE_FROM_MANAGER: &str = "GUI/HideFromManager";
+
 /// box를 1번 가져와 스냅숏 `base`를 둔 기본 VM. 기본 VM은 부팅하거나 지우지 않는다
 fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String, String> {
     let short = lab.box_name.rsplit('/').next().unwrap_or(&lab.box_name);
     let name = format!("{short}-{}-{}-base(k8slab)", b.version, b.arch);
-    if env.vbox.info(&name)?.is_none() {
+    if env.vbox.info(&name)?.is_none() && !recover_base(env, &name)? {
         env.ui.info(&format!("Importing base VM {name}"));
         env.vbox
-            .import(&b.ovf().to_string_lossy(), &name, "/k8slab-base")?;
+            .import(&b.ovf().to_string_lossy(), &name, "/k8slab-base")
+            .map_err(|e| leftover_hint(e, &name))?;
     }
     if !env.vbox.has_snapshot(&name, "base")? {
         env.vbox.take_snapshot(&name, "base")?;
     }
+    // 기본 VM은 실습 VM의 원본일 뿐 직접 다룰 VM이 아니므로 관리자 창의 목록에서 숨긴다. 이전 버전이 만든 기본 VM도 여기서
+    // 숨긴다. 값이 이미 있으면(사용자가 다시 보이게 한 경우 등) 그대로 둔다. 화면 표시일 뿐이라 실패해도 계속한다
+    if let Ok(None) = env.vbox.extradata(&name, HIDE_FROM_MANAGER) {
+        let _ = env.vbox.set_extradata(&name, HIDE_FROM_MANAGER, "true");
+    }
     Ok(name)
+}
+
+/// 기본 VM의 등록은 없는데 그 폴더가 남아 있을 때 정리한다. 다시 등록해 살렸으면 true, 가져와야 하면 false다.
+///
+/// 이런 상태가 되는 경우: 실습 VM이 있을 때 기본 VM을 지우면 VirtualBox는 디스크를 지키고 등록만 지운다. 그 뒤 마지막 실습 VM을
+/// 지우면 디스크도 지워지고 설정 파일만 남는다. 가져오다 중단해도 파일이 남는다. 어느 쪽이든 그대로 가져오면 "already exists"로
+/// 실패한다.
+/// - 설정 파일과 디스크가 있으면 다시 등록한다. 실습 VM이 그 디스크를 계속 사용하고 새 노드도 거기서 복제한다. 지워진 현재 상태
+///   디스크는 스냅숏 `base`로 되돌려 다시 만든다.
+/// - 아니면 남은 파일과 디스크 목록의 항목을 치운다. 다른 VM의 디스크가 이 폴더의 디스크에서 이어져 있으면 치우지 않고 멈춘다.
+fn recover_base<R: Runner>(env: &Env<R>, name: &str) -> Result<bool, String> {
+    let Some(root) = env.vbox.machine_folder()? else {
+        return Ok(false);
+    };
+    let dir = root.join("k8slab-base").join(name);
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let cfg = dir.join(format!("{name}.vbox"));
+    let has_disk = std::fs::read_dir(&dir).is_ok_and(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .any(|e| e.path().extension().is_some_and(|x| x == "vmdk"))
+    });
+    if cfg.is_file() && has_disk && env.vbox.register(&cfg.to_string_lossy()).is_ok() {
+        let mine = |env: &Env<R>| -> Result<Vec<vbox::Disk>, String> {
+            Ok(env
+                .vbox
+                .disks()?
+                .into_iter()
+                .filter(|d| d.location.starts_with(&dir))
+                .collect())
+        };
+        if env.vbox.has_snapshot(name, "base")? {
+            // 파일까지 지우려 했으면 VirtualBox가 기본 VM의 현재 상태 디스크를 지웠다. 스냅숏으로 되돌리면 다시 만들어진다.
+            // 실습 VM의 디스크는 스냅숏의 디스크에서 이어져 있어 영향이 없다
+            if mine(env)?.iter().any(|d| !d.usable()) {
+                let _ = env.vbox.restore_snapshot(name, "base");
+            }
+            let disks = mine(env)?;
+            if !disks.is_empty() && disks.iter().all(vbox::Disk::usable) {
+                env.ui
+                    .info(&format!("Registered base VM {name} again from its files"));
+                return Ok(true);
+            }
+        }
+        env.vbox.unregister(name)?;
+    }
+    let disks = env.vbox.disks()?;
+    let in_use = disks
+        .iter()
+        .any(|d| !d.location.starts_with(&dir) && d.descends_from(&dir, &disks));
+    if in_use {
+        // 설정 파일이 없거나 다시 등록해도 디스크가 온전하지 않은 경우다
+        return Err(format!(
+            "base VM {name} was removed from VirtualBox while lab VMs still use its disk ({}), so new VMs cannot be \
+             created. Existing VMs still start with `k8slab up` in their lab folder. To create VMs again, run \
+             `k8slab destroy -f` in the folders of the labs that have VMs, then run `k8slab up`",
+            dir.display()
+        ));
+    }
+    // 차이 디스크를 원본보다 먼저 목록에서 뺀다
+    let mut mine: Vec<_> = disks
+        .iter()
+        .filter(|d| d.location.starts_with(&dir))
+        .collect();
+    mine.sort_by_key(|d| d.parent.is_none());
+    for d in mine {
+        env.vbox.close_disk(&d.uuid)?;
+    }
+    std::fs::remove_dir_all(&dir)
+        .map_err(|e| format!("failed to remove {}: {e}", dir.display()))?;
+    env.ui
+        .info(&format!("Removed leftover files of base VM {name}"));
+    Ok(false)
+}
+
+/// [`recover_base`]가 정리하지 못한 경우의 안내(VM 폴더를 알아내지 못했을 때 등).
+/// 기본 VM의 등록은 없는데 그 폴더에 파일이 남아 있으면 가져오기가 "already exists"로 실패한다. 가져오다 중단했거나 실습 VM이
+/// 있을 때 기본 VM을 지운 경우다(VirtualBox는 등록만 지우고 디스크는 남긴다). 실습 VM이 그 디스크를 사용하고 있을 수 있으므로
+/// 파일을 지우지 않고 어디를 볼지 알린다
+fn leftover_hint(e: String, name: &str) -> String {
+    if !(e.contains("ALREADY_EXISTS") || e.contains("already exists")) {
+        return e;
+    }
+    format!(
+        "{e}\nFiles of an earlier base image are left in the VirtualBox VM folder (k8slab-base/{name}). \
+         If no k8slab lab VMs exist, delete that folder and run `k8slab up` again."
+    )
 }
 
 /// 노드를 부팅할 때마다 다시 적용하는 VM 설정(`modifyvm` 인자)
@@ -1811,6 +1909,37 @@ provision = [{ script = "a.sh" }]
         UpperIP:         192.168.1.0\n";
 
     #[test]
+    fn import_failure_over_leftover_files_tells_where_to_look() {
+        let e = "VBoxManage import failed: VMDK: could not create new file 'x.vmdk' (VERR_ALREADY_EXISTS)";
+        let hinted = leftover_hint(e.into(), "Ubuntu-k8s-1.0.0-arm64-base(k8slab)");
+        assert!(hinted.starts_with(e), "{hinted}");
+        assert!(
+            hinted.ends_with(
+                "(k8slab-base/Ubuntu-k8s-1.0.0-arm64-base(k8slab)). If no k8slab lab VMs exist, delete that \
+                 folder and run `k8slab up` again."
+            ),
+            "{hinted}"
+        );
+        // 다른 실패에는 붙이지 않는다
+        assert_eq!(leftover_hint("disk full".into(), "x"), "disk full");
+    }
+
+    #[test]
+    fn keeps_the_base_vm_visible_when_the_user_set_it() {
+        let (roots, dir) = setup("hide");
+        let fake = Fake::default();
+        // 이전 버전이 만든 기본 VM을 사용자가 다시 보이게 해 두었다
+        let base = "Ubuntu-k8s-1.0.0-arm64-base(k8slab)";
+        fake.add_vm(base, "poweroff", &[]);
+        fake.extradata
+            .borrow_mut()
+            .insert(format!("{base} GUI/HideFromManager"), "false".into());
+        let (e, _) = env(&fake, roots, &[], true);
+        up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
+        assert!(fake.has("clonevm") && !fake.has("import") && !fake.has("setextradata"));
+    }
+
+    #[test]
     fn creates_and_boots_in_order() {
         let (roots, dir) = setup("fresh");
         let fake = Fake::default();
@@ -1822,6 +1951,10 @@ provision = [{ script = "a.sh" }]
              --upper-ip 192.168.1.254 --enable"
         ));
         assert!(fake.has("snapshot Ubuntu-k8s-1.0.0-arm64-base(k8slab) take base"));
+        // 기본 VM은 관리자 창의 목록에서 숨긴다
+        assert!(
+            fake.has("setextradata Ubuntu-k8s-1.0.0-arm64-base(k8slab) GUI/HideFromManager true")
+        );
         assert!(fake.has(
             "clonevm Ubuntu-k8s-1.0.0-arm64-base(k8slab) --snapshot base --options link --name cp-k8s(lab) --uuid uuid-cp-k8s(lab) --register"
         ));

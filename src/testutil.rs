@@ -32,6 +32,8 @@ pub(crate) struct Fake {
     pub(crate) bridged: RefCell<String>,
     /// VM 이름 → NIC2가 연결된 호스트 전용 네트워크. showvminfo의 `hostonly-network2`로 나온다
     pub(crate) vm_nets: RefCell<HashMap<String, String>>,
+    /// "VM 이름 키" → 값(`getextradata`, `setextradata`)
+    pub(crate) extradata: RefCell<HashMap<String, String>>,
     pub(crate) fail_clone: bool,
     pub(crate) fail_ipconfig: bool,
     /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
@@ -138,6 +140,18 @@ impl Runner for &Fake {
                     "VBoxManage: error: Could not find a registered machine named '{id}'"
                 )),
             },
+            ["getextradata", id, key] => {
+                match self.extradata.borrow().get(&format!("{id} {key}")) {
+                    Some(v) => ok(&format!("Value: {v}\n")),
+                    None => ok("No value set!\n"),
+                }
+            }
+            ["setextradata", id, key, value] => {
+                self.extradata
+                    .borrow_mut()
+                    .insert(format!("{id} {key}"), value.to_string());
+                ok("")
+            }
             ["import", _, "--vsys", "0", "--vmname", name, ..] => {
                 self.add_vm(name, "poweroff", &[]);
                 ok("")

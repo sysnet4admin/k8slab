@@ -34,6 +34,14 @@ pub(crate) struct Fake {
     pub(crate) vm_nets: RefCell<HashMap<String, String>>,
     /// "VM 이름 키" → 값(`getextradata`, `setextradata`)
     pub(crate) extradata: RefCell<HashMap<String, String>>,
+    /// VirtualBox의 VM 폴더. 있으면 복제가 등록하지 않은 설정 파일을 만들고 `registervm`이 읽는다
+    pub(crate) machine_folder: Option<PathBuf>,
+    /// 복제본의 설정 파일에 그룹이 없다(모르는 모양)
+    pub(crate) odd_settings: bool,
+    /// `registervm`이 그룹이 이것인 설정 파일을 받지 않는다
+    pub(crate) reject_group: Option<String>,
+    /// VM 이름 → 등록할 때의 그룹
+    pub(crate) registered_group: RefCell<HashMap<String, String>>,
     pub(crate) fail_clone: bool,
     pub(crate) fail_ipconfig: bool,
     /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
@@ -60,6 +68,15 @@ impl Fake {
             .iter()
             .find(|(n, v)| *n == id || v.uuid == id)
             .map(|(n, _)| n.clone())
+    }
+    pub(crate) fn set_hidden(&self, name: &str) {
+        self.extradata
+            .borrow_mut()
+            .insert(format!("{name} GUI/HideFromManager"), "true".into());
+    }
+    pub(crate) fn hidden(&self, name: &str) -> bool {
+        let e = self.extradata.borrow();
+        e.get(&format!("{name} GUI/HideFromManager")) == Some(&"true".to_string())
     }
     pub(crate) fn has(&self, needle: &str) -> bool {
         self.log.borrow().iter().any(|l| l.contains(needle))
@@ -141,10 +158,16 @@ impl Runner for &Fake {
                 )),
             },
             ["getextradata", id, key] => {
+                let id = self.name_of(id).unwrap_or(id.to_string());
                 match self.extradata.borrow().get(&format!("{id} {key}")) {
                     Some(v) => ok(&format!("Value: {v}\n")),
                     None => ok("No value set!\n"),
                 }
+            }
+            ["setextradata", id, key] => {
+                let id = self.name_of(id).unwrap_or(id.to_string());
+                self.extradata.borrow_mut().remove(&format!("{id} {key}"));
+                ok("")
             }
             ["setextradata", id, key, value] => {
                 self.extradata
@@ -244,9 +267,69 @@ impl Runner for &Fake {
                 }
                 ok("")
             }
-            ["clonevm", .., "--name", name, "--uuid", _, "--register"] => {
+            ["list", "systemproperties"] => ok(&match &self.machine_folder {
+                Some(f) => format!("Default machine folder:          {}\n", f.display()),
+                None => String::new(),
+            }),
+            ["clonevm", base, .., "--name", name, "--uuid", uuid, "--basefolder", folder] => {
+                let dir = Path::new(folder).join(name);
+                if self.fail_clone || dir.exists() {
+                    return Ok(fail("VBoxManage: error: clone failed"));
+                }
+                // 원본의 extradata와 그룹을 물려받는다
+                let key = "GUI/HideFromManager";
+                let hide = match self.extradata.borrow().get(&format!("{base} {key}")) {
+                    Some(v) => format!("<ExtraDataItem name=\"{key}\" value=\"{v}\"/>"),
+                    None => String::new(),
+                };
+                let groups = match self.odd_settings {
+                    true => "",
+                    false => "<Groups><Group name=\"/k8slab-base\"/></Groups>",
+                };
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join(format!("{name}.vbox")),
+                    format!("<Machine uuid=\"{{{uuid}}}\">{hide}{groups}</Machine>"),
+                )
+                .unwrap();
+                ok("")
+            }
+            ["registervm", cfg] => {
+                let xml = std::fs::read_to_string(cfg).unwrap();
+                let name = Path::new(cfg).file_stem().unwrap().to_string_lossy();
+                let after = |s: &str| {
+                    let rest = xml.split(s).nth(1)?;
+                    rest.split('"').next().map(str::to_string)
+                };
+                let group = after("<Group name=\"").unwrap_or_default();
+                if self.reject_group.as_ref() == Some(&group) {
+                    return Ok(fail("VBoxManage: error: invalid settings"));
+                }
+                self.add_vm(&name, "poweroff", &[("ssh", "ssh,tcp,,2222,,22")]);
+                self.registered_group
+                    .borrow_mut()
+                    .insert(name.to_string(), group);
+                if let Some(v) = after("HideFromManager\" value=\"") {
+                    self.extradata
+                        .borrow_mut()
+                        .insert(format!("{name} GUI/HideFromManager"), v);
+                }
+                ok("")
+            }
+            ["clonevm", base, .., "--name", name, "--uuid", _, "--register"] => {
                 if self.fail_clone {
                     return Ok(fail("VBoxManage: error: clone failed"));
+                }
+                let key = "GUI/HideFromManager";
+                let hide = self
+                    .extradata
+                    .borrow()
+                    .get(&format!("{base} {key}"))
+                    .cloned();
+                if let Some(v) = hide {
+                    self.extradata
+                        .borrow_mut()
+                        .insert(format!("{name} {key}"), v);
                 }
                 // amd64 box처럼 기본 규칙 ssh(2222)가 따라온다
                 self.add_vm(name, "poweroff", &[("ssh", "ssh,tcp,,2222,,22")]);

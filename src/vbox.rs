@@ -145,6 +145,52 @@ pub enum VmState {
     Other(String),
 }
 
+/// 연결 복제한 VM을 둘 곳([`Vbox::clone_linked`])
+pub enum CloneTo<'a> {
+    /// VirtualBox에 바로 등록한다
+    Registered,
+    /// 이 폴더에 파일만 만들고 등록하지 않는다
+    Folder(&'a Path),
+}
+
+/// 아직 등록하지 않은 복제본의 설정(`.vbox`)에서 그룹을 `group`으로 바꾸고(없으면 그룹 없음) extradata `drop`을 뺀다.
+/// 복제본은 원본의 그룹과 extradata를 물려받는다. 아는 모양이 아니면 None이다
+pub fn edit_clone_settings(xml: &str, group: Option<&str>, drop: &str) -> Option<String> {
+    let (open, close) = ("<Groups>", "</Groups>");
+    if xml.matches(open).count() != 1 || xml.matches(close).count() != 1 {
+        return None;
+    }
+    let (start, end) = (xml.find(open)?, xml.find(close)?);
+    let inner = xml.get(start + open.len()..end)?;
+    let first = inner.find("<Group ")?;
+    let last = inner.rfind("/>")? + 2;
+    let mut out = match group {
+        Some(g) => format!(
+            "{}{open}{}<Group name=\"{}\"/>{}{}",
+            &xml[..start],
+            &inner[..first],
+            escape_xml(g),
+            &inner[last..],
+            &xml[end..]
+        ),
+        None => format!("{}{}", xml[..start].trim_end(), &xml[end + close.len()..]),
+    };
+    let item = format!("<ExtraDataItem name=\"{drop}\"");
+    while let Some(at) = out.find(&item) {
+        let to = at + out[at..].find("/>")? + 2;
+        let from = out[..at].trim_end().len();
+        out.replace_range(from..to, "");
+    }
+    Some(out)
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 impl VmState {
     /// VirtualBox의 `VMState` 값. 베이그런트 `status`의 짧은 설명과 같다
     pub fn as_str(&self) -> &str {
@@ -423,6 +469,11 @@ impl<R: Runner> Vbox<R> {
         self.must(&["setextradata", vm, key, value]).map(|_| ())
     }
 
+    /// 값을 지운다
+    pub fn clear_extradata(&self, vm: &str, key: &str) -> Result<(), String> {
+        self.must(&["setextradata", vm, key]).map(|_| ())
+    }
+
     pub fn has_snapshot(&self, vm: &str, snapshot: &str) -> Result<bool, String> {
         Ok(self.snapshots(vm)?.iter().any(|s| s == snapshot))
     }
@@ -478,8 +529,9 @@ impl<R: Runner> Vbox<R> {
         snapshot: &str,
         name: &str,
         uuid: &str,
+        to: CloneTo,
     ) -> Result<(), String> {
-        self.must(&[
+        let mut args = vec![
             "clonevm",
             base,
             "--snapshot",
@@ -490,9 +542,16 @@ impl<R: Runner> Vbox<R> {
             name,
             "--uuid",
             uuid,
-            "--register",
-        ])
-        .map(|_| ())
+        ];
+        let folder;
+        match to {
+            CloneTo::Registered => args.push("--register"),
+            CloneTo::Folder(f) => {
+                folder = f.to_string_lossy();
+                args.extend(["--basefolder", &folder]);
+            }
+        }
+        self.must(&args).map(|_| ())
     }
 
     pub fn modify(&self, vm: &str, args: &[String]) -> Result<(), String> {
@@ -948,6 +1007,32 @@ mod tests {
         // VM 파일이 남은 폴더는 건드리지 않는다
         assert!(with_disk.join("Logs").join("VBoxHardening.log").exists());
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn edits_the_group_and_extradata_of_a_clone() {
+        // VirtualBox 7.2.8이 적은 모양
+        let xml = "<Machine uuid=\"{u}\" name=\"x\">\n    <ExtraData>\n      <ExtraDataItem name=\"GUI/HideFromManager\" value=\"true\"/>\n      <ExtraDataItem name=\"GUI/Other\" value=\"1\"/>\n    </ExtraData>\n    <Groups>\n      <Group name=\"/k8slab-base\"/>\n    </Groups>\n  </Machine>\n";
+        let key = "GUI/HideFromManager";
+        assert_eq!(
+            edit_clone_settings(xml, Some("/a&b"), key).unwrap(),
+            "<Machine uuid=\"{u}\" name=\"x\">\n    <ExtraData>\n      <ExtraDataItem name=\"GUI/Other\" value=\"1\"/>\n    </ExtraData>\n    <Groups>\n      <Group name=\"/a&amp;b\"/>\n    </Groups>\n  </Machine>\n"
+        );
+        // 실습에 그룹이 없으면 그룹을 뺀다
+        assert_eq!(
+            edit_clone_settings(xml, None, key).unwrap(),
+            "<Machine uuid=\"{u}\" name=\"x\">\n    <ExtraData>\n      <ExtraDataItem name=\"GUI/Other\" value=\"1\"/>\n    </ExtraData>\n  </Machine>\n"
+        );
+        // 모르는 모양이면 고치지 않는다
+        for bad in [
+            "",
+            "<Machine/>",
+            "<Groups></Groups>",
+            "<Groups><Group n",
+            &xml.repeat(2),
+        ] {
+            assert_eq!(edit_clone_settings(bad, Some("/g"), key), None, "{bad}");
+        }
     }
 
     #[test]

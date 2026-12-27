@@ -8,7 +8,7 @@ use crate::guest::{self, Remote};
 use crate::lab::{self, Lab, Node};
 use crate::progress::{self, display_width, pad, Step, Ui};
 use crate::state::{NodeState, Provision, State};
-use crate::vbox::{self, Runner, Vbox, VmInfo, VmState};
+use crate::vbox::{self, CloneTo, Runner, Vbox, VmInfo, VmState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -656,6 +656,15 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         }
         found.push((node, vm_name, info));
     }
+    // 0.3.1이 만든 VM은 관리자 창에 숨겨져 있다
+    let mut shown = false;
+    for (_, _, info) in &found {
+        shown |= info.as_ref().is_some_and(|i| show_in_manager(env, &i.uuid));
+    }
+    if shown {
+        env.ui
+            .note("==> Lab VMs are no longer hidden in VirtualBox Manager (reopen it to see them)");
+    }
     // 다시 만든 노드보다 뒤에 있는데 이미 프로비저닝을 마친 노드(이름을 골라 `up`한 경우)는 옛 VM을 보고 설정했을 수 있다
     for r in &recreated {
         let at = lab.nodes.iter().position(|n| n.name == *r).unwrap_or(0);
@@ -759,7 +768,15 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 let (base_vm, b) = base
                     .as_ref()
                     .expect("the base VM is ready when there are nodes to create");
-                create(env, dir, &mut state, node, &vm_name, base_vm, b)?
+                create(
+                    env,
+                    dir,
+                    &mut state,
+                    node,
+                    &vm_name,
+                    lab.group.as_deref(),
+                    (base_vm, b),
+                )?
             }
         };
         if env.hypervisor && node.cpus.or(info.cpus).unwrap_or(1) > 1 {
@@ -1122,6 +1139,8 @@ fn find_vm<R: Runner>(
                     remove_vm(env, &info)?;
                 }
                 Some(info) => return Ok(Some(info)),
+                // 등록하기 전에 중단됐으면 파일만 남아 있다
+                None if discard_unregistered(env, &s.vm, &s.uuid) => {}
                 None => env.ui.note(&format!(
                     "==> {}: Recorded VM no longer exists (deleted outside k8slab), creating it again",
                     node.name
@@ -1161,6 +1180,71 @@ fn remove_vm<R: Runner>(env: &Env<R>, info: &VmInfo) -> Result<(), String> {
     env.vbox.delete(&info.uuid)
 }
 
+/// 기본 VM을 연결 복제해 등록한다. 복제본은 기본 VM의 그룹과 숨김 값을 물려받는다. 열려 있는 관리자 창은 VM이 등록될 때의 두 값을
+/// 계속 사용하므로(나중에 `modifyvm`, `setextradata`로 바꿔도 창을 다시 열 때까지 그대로다) 등록하기 전에 설정 파일을 고친다.
+/// `clonevm --groups`는 반영되지 않는다. 고치지 못하면 그대로 등록하고 숨김 값만 지운다. 그룹은 부팅 전에 `prepare`가 바꾼다
+fn clone_vm<R: Runner>(
+    env: &Env<R>,
+    base: &str,
+    vm_name: &str,
+    uuid: &str,
+    group: Option<&str>,
+) -> Result<(), String> {
+    if let Some((root, cfg)) = clone_paths(env, vm_name) {
+        env.vbox
+            .clone_linked(base, "base", vm_name, uuid, CloneTo::Folder(&root))?;
+        let xml = std::fs::read_to_string(&cfg)
+            .map_err(|e| format!("failed to read {}: {e}", cfg.display()))?;
+        let file = cfg.to_string_lossy();
+        if let Some(edited) = vbox::edit_clone_settings(&xml, group, HIDE_FROM_MANAGER) {
+            if std::fs::write(&cfg, edited).is_ok() && env.vbox.register(&file).is_ok() {
+                return Ok(());
+            }
+            std::fs::write(&cfg, &xml)
+                .map_err(|e| format!("failed to write {}: {e}", cfg.display()))?;
+        }
+        env.vbox.register(&file)?;
+    } else {
+        env.vbox
+            .clone_linked(base, "base", vm_name, uuid, CloneTo::Registered)?;
+    }
+    show_in_manager(env, uuid);
+    Ok(())
+}
+
+/// 복제본을 둘 VirtualBox의 VM 폴더와 그 설정 파일. VirtualBox가 파일 이름에서 바꿀 수 있는 글자가 VM 이름에 있으면 위치를 알 수
+/// 없으므로 None이다
+fn clone_paths<R: Runner>(env: &Env<R>, vm_name: &str) -> Option<(PathBuf, PathBuf)> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.() ".contains(c);
+    if !vm_name.chars().all(plain) || vm_name.starts_with('.') || vm_name.ends_with(['.', ' ']) {
+        return None;
+    }
+    let root = env.vbox.machine_folder().ok().flatten()?;
+    let cfg = root.join(vm_name).join(format!("{vm_name}.vbox"));
+    Some((root, cfg))
+}
+
+/// 복제하고 등록하기 전에 중단된 VM의 파일을 지운다. 남아 있으면 같은 이름으로 다시 복제하지 못한다. 설정 파일의 UUID가 k8slab이
+/// 정한 것이고 한 번도 켜지 않았을 때만 지운다(켠 VM에는 `Logs` 폴더가 있다). 지웠으면 true
+fn discard_unregistered<R: Runner>(env: &Env<R>, vm_name: &str, uuid: &str) -> bool {
+    let Some((root, cfg)) = clone_paths(env, vm_name) else {
+        return false;
+    };
+    let dir = root.join(vm_name);
+    let ours = !uuid.is_empty()
+        && std::fs::read_to_string(&cfg).is_ok_and(|x| x.contains(&format!("uuid=\"{{{uuid}}}\"")));
+    ours && !dir.join("Logs").exists()
+        && matches!(env.vbox.info(uuid), Ok(None))
+        && std::fs::remove_dir_all(&dir).is_ok()
+}
+
+/// 실습 VM에 숨김 값이 있으면 지운다. 0.3.1은 기본 VM의 값이 실습 VM에도 들어가 관리자 창에 보이지 않았다. 지웠으면 true. 화면
+/// 표시일 뿐이라 실패해도 계속한다
+fn show_in_manager<R: Runner>(env: &Env<R>, vm: &str) -> bool {
+    matches!(env.vbox.extradata(vm, HIDE_FROM_MANAGER), Ok(Some(v)) if v == "true")
+        && env.vbox.clear_extradata(vm, HIDE_FROM_MANAGER).is_ok()
+}
+
 /// 기본 VM에서 연결 복제하고 NIC1 MAC을 box 값으로 맞춘다(베이그런트 `action/match_mac_address.rb`, VM을 만들 때 1번)
 fn create<R: Runner>(
     env: &Env<R>,
@@ -1168,8 +1252,8 @@ fn create<R: Runner>(
     state: &mut State,
     node: &Node,
     vm_name: &str,
-    base: &str,
-    b: &BoxDir,
+    group: Option<&str>,
+    (base, b): (&str, &BoxDir),
 ) -> Result<VmInfo, String> {
     env.ui
         .info(&format!("Creating VM {vm_name} (linked clone)"));
@@ -1186,8 +1270,9 @@ fn create<R: Runner>(
         },
     );
     state.save(dir)?;
-    if let Err(e) = env.vbox.clone_linked(base, "base", vm_name, &uuid) {
+    if let Err(e) = clone_vm(env, base, vm_name, &uuid, group) {
         let _ = env.vbox.delete(&uuid);
+        discard_unregistered(env, vm_name, &uuid);
         state.nodes.remove(&node.name);
         state.save(dir)?;
         return Err(e);
@@ -1368,7 +1453,15 @@ fn start_early<R: Runner>(
         Some(i) => i,
         None => {
             let (base_vm, b) = base.expect("the base VM is ready when there are nodes to create");
-            create(env, dir, state, node, vm_name, base_vm, b)?
+            create(
+                env,
+                dir,
+                state,
+                node,
+                vm_name,
+                lab.group.as_deref(),
+                (base_vm, b),
+            )?
         }
     };
     let port = prepare(env, lab, node, nets, &info, in_use)?;
@@ -1937,6 +2030,99 @@ provision = [{ script = "a.sh" }]
         let (e, _) = env(&fake, roots, &[], true);
         up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
         assert!(fake.has("clonevm") && !fake.has("import") && !fake.has("setextradata"));
+    }
+
+    /// VirtualBox의 VM 폴더가 있는 가짜. 기본 VM은 이미 있고 숨겨져 있다
+    fn with_machine_folder(name: &str) -> (PathBuf, PathBuf, Fake) {
+        let (roots, dir) = setup(name);
+        let fake = Fake {
+            machine_folder: Some(dir.parent().unwrap().join("vms")),
+            ..Fake::default()
+        };
+        let base = "Ubuntu-k8s-1.0.0-arm64-base(k8slab)";
+        fake.add_vm(base, "poweroff", &[]);
+        fake.set_hidden(base);
+        (roots, dir, fake)
+    }
+
+    #[test]
+    fn registers_clones_visible_and_in_the_lab_group() {
+        let (roots, dir, fake) = with_machine_folder("visible");
+        let (e, _) = env(&fake, roots, &[], true);
+        up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
+        for vm in ["cp-k8s(lab)", "w1-k8s(lab)", "w2-k8s(lab)"] {
+            // 등록하는 순간부터 맞아야 열려 있는 관리자 창에도 맞게 보인다
+            assert_eq!(fake.registered_group.borrow()[vm], "/k8s-lab");
+            assert!(!fake.hidden(vm), "{vm}");
+        }
+        assert!(!fake.has("--register") && !fake.has("setextradata"));
+        assert!(fake.hidden("Ubuntu-k8s-1.0.0-arm64-base(k8slab)"));
+    }
+
+    #[test]
+    fn clones_stay_visible_when_the_settings_cannot_be_edited() {
+        // 모르는 모양이거나 VirtualBox가 고친 파일을 받지 않으면 그대로 등록한 뒤 숨김 값을 지운다
+        for (name, odd, reject) in [("odd", true, None), ("reject", false, Some("/k8s-lab"))] {
+            let (roots, dir, mut fake) = with_machine_folder(name);
+            fake.odd_settings = odd;
+            fake.reject_group = reject.map(str::to_string);
+            let (e, _) = env(&fake, roots, &[], true);
+            up(&e, &dir, &lab::parse(LAB).unwrap(), &Options::default()).unwrap();
+            assert!(!fake.hidden("cp-k8s(lab)"), "{name}");
+            assert!(fake.has("setextradata uuid-cp-k8s(lab) GUI/HideFromManager"));
+            assert!(fake.has("modifyvm uuid-cp-k8s(lab) --groups /k8s-lab"));
+        }
+        // 파일 이름을 짐작할 수 없는 VM 이름은 바로 등록한다
+        let (roots, dir, fake) = with_machine_folder("name");
+        let (e, _) = env(&fake, roots, &[], true);
+        let lab = lab::parse(&LAB.replace("cp-k8s(lab)", "cp:k8s")).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(fake.has("--name cp:k8s --uuid uuid-cp:k8s --register"));
+        assert!(!fake.hidden("cp:k8s"));
+    }
+
+    #[test]
+    fn shows_vms_hidden_by_an_earlier_version() {
+        let (roots, dir, fake) = with_machine_folder("unhide");
+        let log = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &log);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let told = || {
+            let p = log.printed.borrow();
+            p.iter().filter(|l| l.contains("no longer hidden")).count()
+        };
+        assert_eq!(told(), 0);
+        // 실행 중이어도 푼다. 여러 대여도 1번만 알린다
+        fake.set_hidden("cp-k8s(lab)");
+        fake.set_hidden("w1-k8s(lab)");
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(!fake.hidden("cp-k8s(lab)") && !fake.hidden("w1-k8s(lab)"));
+        assert_eq!(told(), 1);
+        assert!(log.printed.borrow().iter().all(|l| l.chars().count() <= 80));
+    }
+
+    #[test]
+    fn removes_only_its_own_unregistered_clone() {
+        let (roots, dir, fake) = with_machine_folder("half");
+        let (e, _) = env(&fake, roots, &[], true);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let vm = dir.parent().unwrap().join("vms/cp-k8s(lab)");
+        let cfg = vm.join("cp-k8s(lab).vbox");
+        // 등록하기 전에 중단된 상태: 파일과 기록은 있고 등록은 없다
+        fake.vms.borrow_mut().remove("cp-k8s(lab)");
+        std::fs::write(vm.join("half"), "").unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(!vm.join("half").exists() && cfg.exists());
+        assert!(fake.vms.borrow().contains_key("cp-k8s(lab)"));
+        // 켠 적이 있거나 UUID가 다르면 지우지 않는다
+        fake.vms.borrow_mut().remove("cp-k8s(lab)");
+        assert!(!discard_unregistered(&e, "cp-k8s(lab)", "uuid-other"));
+        std::fs::create_dir(vm.join("Logs")).unwrap();
+        assert!(!discard_unregistered(&e, "cp-k8s(lab)", "uuid-cp-k8s(lab)"));
+        assert!(up(&e, &dir, &lab, &Options::default()).is_err());
+        assert!(cfg.exists());
     }
 
     #[test]

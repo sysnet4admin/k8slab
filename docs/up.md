@@ -73,11 +73,22 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
      VM의 디스크는 스냅숏의 디스크에서 이어져 있어 영향이 없다. 실행 중인 VM이 읽고 있는 디스크는 `locked`로 나오며 정상으로 본다.
    - 그 밖에는 그 폴더의 디스크를 목록에서 빼고(`closemedium`) 폴더를 지운 뒤 가져온다. 다른 VM의 디스크가 그 폴더의 디스크에서
      이어져 있으면(`list hdds`의 Parent UUID) 지우지 않고 오류로 알린다.
-6. 노드 VM 만들기: 복제 직전에 VM 이름을 상태에 적고 `clonevm --snapshot base --options link --register`. NIC1 MAC을 box의 값으로
+6. 노드 VM 만들기: 복제 직전에 VM 이름과 UUID를 상태에 적고 `clonevm --snapshot base --options link`로 등록하지 않고 복제한다. 설정
+   파일(`.vbox`)의 그룹을 실습의 그룹으로 바꾸고 숨김 값을 뺀 뒤 `registervm`으로 등록한다(0.3.2). NIC1 MAC을 box의 값으로
    맞춘다(`action/match_mac_address.rb`, 만들 때 1번). 복제가 실패하면 VM과 기록을 지운다.
+   - 이렇게 하는 이유: 복제본은 기본 VM의 그룹과 extradata를 물려받는다. 바로 등록하면(`--register`) 실습 VM도 관리자 창에서
+     숨겨지고(0.3.1의 문제), 열려 있는 관리자 창은 나중에 `modifyvm --groups`나 `setextradata`로 바꿔도 창을 다시 열 때까지
+     등록할 때의 값으로 보여 준다. `clonevm --groups`는 오류 없이 무시된다. 기본 VM의 그룹을 잠깐 바꾸는 방법은 다른 VM이 그 디스크를
+     사용하는 동안 폴더 이름을 바꾸지 못해 실패한다(Windows).
+   - 설정 파일이 아는 모양이 아니거나 고친 파일을 VirtualBox가 받지 않으면 원래 파일로 등록하고 숨김 값을 지운다. VM 이름에
+     VirtualBox가 파일 이름에서 바꿀 수 있는 글자가 있으면 처음부터 `--register`로 복제한다. 그룹은 부팅 전에 바꾼다(7). 이때는
+     관리자 창을 다시 열어야 맞게 보인다.
+   - 등록하기 전에 중단되면 파일만 남아 다시 복제할 수 없다. 설정 파일의 UUID가 기록한 것과 같고 `Logs` 폴더가 없을 때만(한 번도 켜지
+     않았다) 지우고 다시 만든다.
+   - 0.3.1이 만든 VM은 `up`이 숨김 값을 지우고 1번 알린다. VM이 실행 중이어도 된다.
 7. 부팅(VM이 멈춰 있을 때). 베이그런트는 부팅할 때마다 아래를 다시 적용한다(`action.rb`의 `action_boot`). 그래서 k8slabfile의 CPU나
    메모리를 바꾸면 다음 부팅에 반영된다.
-   - `modifyvm`: 그룹(`clonevm --groups`는 반영되지 않아 여기서 지정), CPU, 메모리, NIC1 NAT, NIC2 호스트 전용
+   - `modifyvm`: 그룹(설정 파일의 그룹이 바뀌었을 때), CPU, 메모리, NIC1 NAT, NIC2 호스트 전용
      네트워크, 케이블 연결
    - `--rtcuseutc on`, `--natdnsproxy1 on`: 베이그런트처럼 따로 실행하고 실패해도 넘어간다(`action/sane_defaults.rb`). VirtualBox 7.2
      도움말에 `--natdnsproxy` 옵션이 보이지 않아 한 명령에 묶으면 전체가 실패할 수 있다

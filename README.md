@@ -239,7 +239,7 @@ containerd는 Docker Hub 이미지를 `mirror.gcr.io`에서 먼저 찾습니다.
 
 - Docker Hub에서만 받으려면 노드마다 `/etc/containerd/certs.d/docker.io/hosts.toml`을 지웁니다.
 - ckad 실습의 Podman과 cks 실습의 도커는 이 설정을 사용하지 않고 Docker Hub에서 받습니다.
-- 이미 만든 실습 폴더에는 적용되지 않습니다. 빈 폴더에서 새로 만드는 실습부터 적용됩니다.
+- 이미 만든 실습 폴더에는 저절로 적용되지 않습니다. `k8slab destroy -f` 뒤 `k8slab up --update`를 실행하면 적용됩니다(0.3.5부터).
 
 ### 파일을 만드는 곳
 
@@ -279,7 +279,10 @@ k8slab은 기본 실습의 파일을 `https://k8slab.kuberneteslab.dev/labs/defa
 Rebuild with the latest configuration? [y/N]
 ```
 
-나중에 바꾸려면 `k8slab destroy -f` 뒤 `k8slab up --update`를 실행합니다.
+나중에 바꾸려면 `k8slab destroy -f` 뒤 `k8slab up --update`를 실행합니다. 이전 파일은 `.k8slab/backup-<시각>/`에 남습니다.
+
+버전은 그대로이고 스크립트만 개선될 때도 있습니다. 스크립트를 직접 수정했을 수 있으므로 이때는 묻지 않습니다. `k8slab up --update`는
+버전이 같아도 스크립트가 다르면 최신으로 바꾸고 바뀐 파일의 이름을 보여 줍니다(0.3.5부터).
 
 ## 시험용 실습
 

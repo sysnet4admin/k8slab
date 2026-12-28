@@ -357,8 +357,9 @@ pub type Ask<'a> = &'a dyn Fn(&str, &str) -> Result<bool, String>;
 pub type AskOnce<'a> = &'a dyn Fn(&str, &str) -> Result<Option<bool>, String>;
 
 /// 이미 만든 기본 실습에서 VM을 새로 만들기 전에 부른다. 확인된 최신 구성(템플릿 주소의 k8slabfile)과 `[vars]`가 다르면
-/// 최신 구성으로 바꿀지 묻는다. 같은 구성으로는 1번만 묻고 답은 `.k8slab/`에 남긴다. `update`이면 묻지 않고 바꾼다. 바꾸면
-/// 지금 파일을 `.k8slab/backup-<시각>/`에 남기고 워커 수(`N`)는 그대로 둔다. 파일을 바꿨으면 true다
+/// 최신 구성으로 바꿀지 묻는다. 같은 구성으로는 1번만 묻고 답은 `.k8slab/`에 남긴다. 스크립트만 다르면 묻지 않는다. 사용자가 직접
+/// 수정했을 수 있기 때문이다. `update`이면 묻지 않고 바꾸며, `[vars]`가 같아도 다른 파일이 있으면 바꾼다. 다른 파일만 바꾸고
+/// 이전 파일을 `.k8slab/backup-<시각>/`에 남긴다. 워커 수(`N`)는 그대로 둔다. 파일을 바꿨으면 true다
 pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result<bool, String> {
     let path = dir.join(CONFIG);
     let src = std::fs::read_to_string(&path)
@@ -378,10 +379,7 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
         Err(_) => return Ok(false),
     };
     let diffs = differences(&here, &latest);
-    if diffs.is_empty() {
-        if update {
-            println!("The lab already uses the latest verified configuration.\n");
-        }
+    if diffs.is_empty() && !update {
         return Ok(false);
     }
     let state = dir.join(".k8slab");
@@ -420,23 +418,58 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
         t.files[0].1 = set_var(&t.files[0].1, "N", &n);
         lab::parse(&t.files[0].1)?;
     }
+    let changed = changed_files(dir, &t.files);
+    if changed.is_empty() {
+        println!("The lab already uses the latest verified configuration.\n");
+        return Ok(false);
+    }
     let keep = state.join(&backup);
     std::fs::create_dir_all(&keep)
         .map_err(|e| format!("failed to create {}: {e}", keep.display()))?;
-    for (name, _) in &t.files {
+    for (name, _) in &changed {
         let old = dir.join(name);
         if old.is_file() {
             std::fs::copy(&old, keep.join(name))
                 .map_err(|e| format!("failed to back up {}: {e}", old.display()))?;
         }
     }
-    for (name, text) in &t.files {
+    for (name, text) in &changed {
         let p = dir.join(name);
         std::fs::write(&p, text).map_err(|e| format!("failed to write {}: {e}", p.display()))?;
     }
     save(&state, &record, &sign)?;
-    println!("==> Updated to the latest configuration (previous files are in .k8slab/{backup}/)\n");
+    let names: Vec<&str> = changed.iter().map(|(name, _)| name.as_str()).collect();
+    println!("{}\n", updated(&names, &backup));
     Ok(true)
+}
+
+/// 이 폴더의 것과 다르거나 이 폴더에 없는 템플릿 파일. k8slabfile은 글자가 아니라 값을 비교한다. 사용자가 주석을 달거나 칸을 맞춘
+/// 것만으로 바꾸지 않기 위해서다
+fn changed_files<'a>(dir: &Path, files: &'a [(String, String)]) -> Vec<&'a (String, String)> {
+    let values = |s: &str| s.parse::<toml::Table>().ok();
+    files
+        .iter()
+        .filter(
+            |(name, text)| match std::fs::read_to_string(dir.join(name)) {
+                Ok(here) if name == CONFIG => values(&here) != values(text),
+                Ok(here) => here != *text,
+                Err(_) => true,
+            },
+        )
+        .collect()
+}
+
+/// 바꾼 뒤에 보여 줄 안내. 직접 수정한 파일이 바뀌었는지 알 수 있게 바뀐 파일의 이름을 적는다
+fn updated(names: &[&str], backup: &str) -> String {
+    let mut l = vec![
+        "==> Updated to the latest configuration".to_string(),
+        String::new(),
+        "    Changed files:".into(),
+    ];
+    l.extend(names.iter().map(|n| format!("      {n}")));
+    l.push(String::new());
+    l.push(format!("    The previous files are in .k8slab/{backup}/."));
+    l.join("\n")
 }
 
 fn save(state: &Path, record: &Path, sign: &str) -> Result<(), String> {
@@ -888,6 +921,96 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         // 같으면 바꾸지 않는다
         assert_eq!(check_latest(&d, &url, true, &never), Ok(false));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 버전이 같은 실습 폴더와 그 템플릿 주소. 이 폴더는 워커 수를 바꿨고 `a.sh`가 예전 것이다
+    fn same_versions(name: &str) -> (PathBuf, String) {
+        let d = tmp(name);
+        std::fs::write(d.join(CONFIG), small("9.9", 5)).unwrap();
+        std::fs::write(d.join("a.sh"), "echo old").unwrap();
+        std::fs::write(d.join("b.yaml"), "b: 1").unwrap();
+        let url = server(&[
+            (CONFIG, &small("9.9", 3)),
+            ("a.sh", "echo new"),
+            ("b.yaml", "b: 1"),
+        ]);
+        (d, url)
+    }
+
+    fn never(_: &str, _: &str) -> Result<Option<bool>, String> {
+        panic!("묻지 않는다")
+    }
+
+    #[test]
+    fn update_brings_changed_scripts_when_the_versions_match() {
+        let (d, url) = same_versions("scripts");
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+        // 옵션 없이 up하면 스크립트만 다를 때 묻지도 바꾸지도 않는다
+        assert_eq!(check_latest(&d, &url, false, &never), Ok(false));
+        assert_eq!(read("a.sh"), "echo old");
+        assert!(!d.join(".k8slab").exists());
+        // --update이면 다른 파일만 바꾸고 그 파일의 이전 내용을 남긴다. 워커 수는 그대로다
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        assert_eq!(read("a.sh"), "echo new");
+        assert_eq!(read(CONFIG), small("9.9", 5));
+        let backup = std::fs::read_dir(d.join(".k8slab"))
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.is_dir())
+            .unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&backup)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept, ["a.sh"]);
+        assert_eq!(
+            std::fs::read_to_string(backup.join("a.sh")).unwrap(),
+            "echo old"
+        );
+        // 이제 같으므로 다시 바꾸지 않는다
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(false));
+        // 이 폴더에 없는 파일은 다시 받는다
+        std::fs::remove_file(d.join("b.yaml")).unwrap();
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        assert_eq!(read("b.yaml"), "b: 1");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn update_keeps_a_k8slabfile_whose_values_are_the_same() {
+        let (d, url) = same_versions("values");
+        let read = || std::fs::read_to_string(d.join(CONFIG)).unwrap();
+        // 주석을 달고 칸을 다르게 맞췄다
+        let mine = format!(
+            "# 내 메모\n{}",
+            small("9.9", 10).replace("v = ", "v   =   ")
+        );
+        std::fs::write(d.join(CONFIG), &mine).unwrap();
+        // 스크립트만 바꾼다
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        assert_eq!(read(), mine);
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(false));
+        // 값이 다르면 템플릿의 것으로 바꾼다. 워커 수는 그대로다
+        std::fs::write(d.join(CONFIG), mine.replace("4096", "8192")).unwrap();
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        assert_eq!(read(), set_var(&small("9.9", 3), "N", "10"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn update_notice_names_the_files() {
+        assert_eq!(
+            updated(&["a.sh", "b.sh"], "backup-20261228-103430"),
+            "==> Updated to the latest configuration\n\n    Changed files:\n      a.sh\n      b.sh\n\n    \
+             The previous files are in .k8slab/backup-20261228-103430/."
+        );
+        for name in builtin_names() {
+            let t = builtin(name).unwrap();
+            let all: Vec<&str> = t.files.iter().map(|f| f.0.as_str()).collect();
+            for l in updated(&all, "backup-20261228-103430").lines() {
+                assert!(crate::progress::display_width(l) <= 80, "{name}: {l}");
+            }
+        }
     }
 
     #[test]

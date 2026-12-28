@@ -65,6 +65,19 @@ fi
 containerd config default > /etc/containerd/config.toml
 sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
 
+# Look for Docker Hub images on Google's mirror (mirror.gcr.io) first. Without an account, Docker Hub allows 100 pulls an
+# hour for each IP address, and a classroom that shares one address can use that up. An image that the mirror does not
+# have, or cannot serve, comes from Docker Hub. To turn this off, delete hosts.toml.
+mkdir -p /etc/containerd/certs.d/docker.io
+cat <<'EOF' > /etc/containerd/certs.d/docker.io/hosts.toml
+server = "https://registry-1.docker.io"
+
+[host."https://mirror.gcr.io"]
+  capabilities = ["pull", "resolve"]
+EOF
+sed -i "/io.containerd.cri.v1.images'.registry\]/,/config_path/ s|config_path = .*|config_path = '/etc/containerd/certs.d'|" \
+  /etc/containerd/config.toml
+
 # avoid WARN&ERRO(default endpoints) when crictl run
 cat <<EOF > /etc/crictl.yaml
 runtime-endpoint: unix:///run/containerd/containerd.sock

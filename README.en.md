@@ -63,6 +63,10 @@ practice. The ckad lab (8 GB) is the default lab with two workers plus ingress-n
 the default lab with two workers, every node one Kubernetes patch behind for upgrade practice, plus ingress-nginx, etcdctl
 and etcdutl. They contain no exam questions. All labs use the same IPs, so run one at a time.
 
+In every k8slab lab, containerd looks for Docker Hub images on Google's mirror (`mirror.gcr.io`) first and falls back to
+Docker Hub. Without an account, Docker Hub allows 100 pulls an hour for each IP address, which a classroom can use up. To
+turn this off, delete `/etc/containerd/certs.d/docker.io/hosts.toml` on each node.
+
 Lecture labs: in a folder with a Vagrantfile, run `k8slab` where the lecture says `vagrant`.
 
 ```bash

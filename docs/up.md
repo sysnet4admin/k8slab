@@ -251,6 +251,15 @@ sshd에서 표준 오류가 종료 코드 뒤에 왔다). 강의 스크립트는
   못하거나 이 버전의 k8slab이 읽지 못하는 내용이면 실행 파일에 넣어 둔 템플릿(릴리스할 때의 것)을 사용하고 이유를 알린다. 파일 이름은
   같은 폴더의 이름만 받는다(`../` 같은 경로는 거절한다).
 - 버전은 템플릿 k8slabfile의 `[vars]`에 있다. 쿠버네티스와 containerd는 마이너만 적고 설치할 때 그 마이너의 가장 높은 패치를 받는다.
+- containerd는 Docker Hub(`docker.io`) 이미지를 `mirror.gcr.io`에서 먼저 받는다(`k8s_pkg_cfg.sh`, 시험용 실습도 같다). 로그인하지 않은
+  Docker Hub는 IP마다 1시간에 100번까지라 여러 명이 같은 IP를 사용하는 강의실에서 넘기 쉽다. `/etc/containerd/certs.d/docker.io/hosts.toml`에
+  미러를 `pull`과 `resolve`로 두고 `server`에 Docker Hub를 둔다. 미러에 없거나(404) 미러가 답하지 않으면 containerd가 Docker Hub에서 받는다.
+  로그인해야 받을 수 있는 이미지도 미러가 404로 답하므로 Docker Hub로 넘어간다(로그인 정보로 받는 것까지는 확인하지 않았다). 없는 이미지나 권한이 없는
+  이미지의 오류는 `pull access denied`에서 `not found`로 바뀐다. containerd가 먼저 물은 미러의 답을 보여 주기 때문이다.
+  태그를 다이제스트로 바꾸는 것(`resolve`)까지 미러에 맡기는 것은 한도를 넘으면 Docker Hub가 다이제스트만 묻는 요청도 거절해
+  `imagePullPolicy: Always`인 파드가 뜨지 않기 때문이다. 실습의 구성 요소는 quay.io, registry.k8s.io, ghcr.io에서 받으므로 이 설정과
+  관계없다(cks의 Istio만 Docker Hub이고 Istio 저장소에는 한도가 없다). Podman(ckad)과 도커(cks의 w1)는 바꾸지 않았다. 특히 도커의
+  `/etc/docker/daemon.json`은 cks에서 직접 수정하는 연습을 하는 파일이라 만들어 두지 않는다.
 - 템플릿에 파일을 더하면 `src/default_lab.rs`의 `BUILTIN`에도 더한다(시험이 확인한다).
 - 이미 만든 기본 실습 폴더(k8slabfile의 그룹이 `/k8slab-default`)에서 VM을 새로 만들 때(이 폴더의 VM이 1대도 없을 때) 템플릿 주소의
   k8slabfile을 받아 `[vars]`를 비교한다. 워커 수 `N`은 비교하지 않는다. 다르면 다른 값을 표로 보여 주고 최신 구성으로 바꿔서 다시

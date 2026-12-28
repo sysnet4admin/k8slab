@@ -211,6 +211,7 @@ Create and start the lab? [y/N]
 | 구성 요소 | 내용 |
 |---|---|
 | 쿠버네티스, containerd | 마이너 버전만 정해 두고 설치할 때 그 마이너의 가장 높은 패치를 받습니다 |
+| Docker Hub 이미지 | containerd가 Google의 미러(`mirror.gcr.io`)에서 먼저 받습니다. 미러에서 받지 못하면 Docker Hub에서 받습니다. 이유는 아래 "Docker Hub 이미지"에 있습니다 |
 | Calico | 파드 네트워크(172.16.0.0/16) |
 | MetalLB | LoadBalancer 서비스에 192.168.1.11~192.168.1.99의 IP를 줍니다. 이 컴퓨터에서 그 IP로 바로 접속합니다 |
 | Gateway API, NGINX Gateway Fabric | `default` 네임스페이스에 Gateway `nginx-gateway`(HTTP 80번)가 있습니다 |
@@ -228,6 +229,17 @@ kubectl get nodes
 `cd k8slab-default`).
 
 SSH 클라이언트로는 `127.0.0.1:60010`(워커는 60101~60103)에 vagrant 사용자(비밀번호 `vagrant`)로 접속합니다.
+
+### Docker Hub 이미지
+
+Docker Hub는 로그인하지 않으면 IP 주소마다 1시간에 100번까지만 이미지를 받을 수 있습니다. 강의실처럼 여러 명이 IP 주소 1개를
+함께 사용하면 이 한도를 넘기 쉽습니다. 한도를 넘으면 파드가 `ErrImagePull`(429 Too Many Requests)로 실패합니다. 그래서 실습의
+containerd는 Docker Hub 이미지를 `mirror.gcr.io`에서 먼저 찾습니다. 미러에서 받은 것은 한도에 포함되지 않습니다. `nginx` 같은 이미지
+이름은 그대로 사용합니다.
+
+- Docker Hub에서만 받으려면 노드마다 `/etc/containerd/certs.d/docker.io/hosts.toml`을 지웁니다.
+- ckad 실습의 Podman과 cks 실습의 도커는 이 설정을 사용하지 않고 Docker Hub에서 받습니다.
+- 이미 만든 실습 폴더에는 적용되지 않습니다. 빈 폴더에서 새로 만드는 실습부터 적용됩니다.
 
 ### 파일을 만드는 곳
 
@@ -333,6 +345,7 @@ Apple Silicon Mac(M2)에서 box를 받아 둔 상태로 약 1분 45초 걸렸습
 
 ### 기본 실습과의 공통점
 
+- containerd가 Docker Hub 이미지를 미러에서 먼저 받습니다("기본 실습"의 "Docker Hub 이미지").
 - 파일을 만드는 곳을 정하는 규칙이 같습니다. 새 폴더의 이름은 `k8slab-cks`, `k8slab-ckad`, `k8slab-cka`입니다. 그 폴더 안에서는 `k8slab up`만
   실행해도 되고 `k8slab up cks`도 같은 뜻입니다.
 - `k8slab init cks`는 파일만 만듭니다.

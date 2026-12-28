@@ -43,7 +43,8 @@ if [ -z "$CTRD_VER" ]; then
   exit 1
 fi
 # one install for everything (each apt-get install runs the dpkg triggers again)
-PKGS="kubelet=$K8S_VER kubectl=$K8S_VER kubeadm=$K8S_VER containerd.io=$CTRD_VER"
+# crictl comes from cri-tools. The kubeadm package of Kubernetes 1.37 no longer depends on it, so name it here.
+PKGS="kubelet=$K8S_VER kubectl=$K8S_VER kubeadm=$K8S_VER cri-tools containerd.io=$CTRD_VER"
 # shellcheck disable=SC2086
 if ! apt-get install -y $PKGS; then
   echo "k8slab: install failed with the quick package lists; running a full apt-get update and trying again"

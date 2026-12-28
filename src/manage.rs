@@ -95,8 +95,54 @@ fn halt_vm<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo, force: bool) -> 
         return Ok(());
     }
     println!("==> {}: Powering off", node.name);
-    env.vbox.poweroff(&info.uuid)
+    if !force {
+        return env.vbox.poweroff(&info.uuid);
+    }
+    // `halt -f`와 `destroy`: VM 프로세스가 응답하지 않으면 전원 끊기가 끝나지 않으므로 그 프로세스를 직접 끝낸다
+    if env.vbox.poweroff_or_kill(&info.uuid, FORCE_WAIT)? {
+        println!(
+            "==> {}: VM process did not respond for {}s, ended it",
+            node.name,
+            FORCE_WAIT.as_secs()
+        );
+    }
+    Ok(())
 }
+
+/// `halt -f`와 `destroy`가 VM을 조회하기 전에 부른다. VM 프로세스가 응답하지 않으면 상태 조회부터 끝나지 않으므로, 대상
+/// VM마다 응답하는지 먼저 보고 응답하지 않는 프로세스를 끝낸다
+fn end_hung_vms<R: Runner>(
+    env: &Env<R>,
+    state: &State,
+    lab: &Lab,
+    names: &[String],
+) -> Result<(), String> {
+    for node in up::select(lab, names)? {
+        let Some(uuid) = state
+            .nodes
+            .get(&node.name)
+            .map(|n| n.uuid.as_str())
+            .filter(|u| !u.is_empty())
+        else {
+            continue;
+        };
+        if env.vbox.end_if_hung(uuid, FORCE_WAIT)? {
+            println!(
+                "==> {}: VM process did not respond for {}s, ended it",
+                node.name,
+                FORCE_WAIT.as_secs()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 강제로 전원을 끊을 때 VBoxManage를 기다리는 시간. 보통 몇 초면 끝난다. 넘으면 VM 프로세스가 응답하지 않는 것으로 본다
+const FORCE_WAIT: Duration = Duration::from_secs(60);
+
+/// 정상 종료를 기다리는 시간(베이그런트 `graceful_halt_timeout`의 기본값). 게스트가 컨테이너를 기다리는 시간
+/// ([`guest::STOP_WAIT`])보다 넉넉히 길어야 한다
+pub const GRACEFUL_HALT: Duration = Duration::from_secs(60);
 
 /// 정상 종료를 보내고 꺼지기를 기다린다. 꺼졌으면 true
 fn graceful<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo) -> Result<bool, String> {
@@ -108,8 +154,7 @@ fn graceful<R: Runner>(env: &Env<R>, node: &Node, info: &VmInfo) -> Result<bool,
         println!("==> {}: Could not connect over SSH, not waiting", node.name);
         return Ok(false);
     };
-    // 종료하며 연결이 끊겨 실패할 수 있다(베이그런트도 무시한다)
-    let _ = guest::execute(&mut *r, true, "systemctl poweroff", &mut |_, _| {});
+    guest::power_off(&mut *r);
     let start = Instant::now();
     loop {
         // VM이 꺼지는 도중에는 showvminfo가 잠깐 실패한다("The object is not ready", E_ACCESSDENIED). 기다리는 동안은
@@ -146,6 +191,9 @@ pub fn halt<R: Runner>(
     force: bool,
 ) -> Result<(), String> {
     let state = State::load(dir)?;
+    if force {
+        end_hung_vms(env, &state, lab, names)?;
+    }
     for (node, info) in targets(env, &state, lab, names)? {
         match info {
             Some(i) if inaccessible(node, &i) => {}
@@ -174,7 +222,22 @@ pub fn destroy<R: Runner>(
 ) -> Result<Declined, String> {
     let mut answer = Declined::default();
     let mut state = State::load(dir)?;
-    for (node, info) in targets(env, &state, lab, names)? {
+    if force {
+        end_hung_vms(env, &state, lab, names)?;
+    }
+    let vms = targets(env, &state, lab, names)?;
+    // 묻지 않을 때는 모두 끈 뒤에 지운다. VM을 하나 지우면 VirtualBox 관리자 창의 선택이 다음 VM으로 옮겨 가 그 VM의 정보를 읽는데,
+    // 그때 그 VM을 끄고 지우면 관리자 창에 "세션을 열 수 없습니다" 오류가 뜰 수 있다
+    if force {
+        for (node, info) in &vms {
+            if let Some(info) = info {
+                if info.state.as_str() != "inaccessible" {
+                    halt_vm(env, node, info, true)?;
+                }
+            }
+        }
+    }
+    for (node, info) in vms {
         let Some(info) = info else {
             println!("==> {}: VM not found (not created)", node.name);
             if state.nodes.remove(&node.name).is_some() {
@@ -193,7 +256,9 @@ pub fn destroy<R: Runner>(
                 continue;
             }
         }
-        halt_vm(env, node, &info, true)?;
+        if !force {
+            halt_vm(env, node, &info, true)?;
+        }
         println!("==> {}: Deleting the VM and its disks", node.name);
         env.vbox.delete(&info.uuid)?;
         state.nodes.remove(&node.name);
@@ -401,6 +466,124 @@ mod tests {
     }
 
     #[test]
+    fn powering_off_a_vm_that_just_went_off_is_not_an_error() {
+        let (fake, roots, _dir, _lab) = running("justoff");
+        let (e, _) = env(&fake, roots, &[], true);
+        // 정상 종료가 끝난 직후: VirtualBox는 "is not currently running"으로 실패한다
+        fake.set_state("cp-k8s(lab)", "poweroff");
+        assert_eq!(e.vbox.poweroff("uuid-cp-k8s(lab)"), Ok(()));
+        assert_eq!(
+            e.vbox
+                .poweroff_or_kill("uuid-cp-k8s(lab)", Duration::from_secs(1)),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn forced_halt_and_destroy_end_a_vm_process_that_does_not_respond() {
+        let (fake, roots, dir, lab) = running("hung");
+        let (e, _) = env(&fake, roots, &[], true);
+        fake.hung.borrow_mut().push("w1-k8s(lab)".into());
+        halt(&e, &dir, &lab, &["w1-k8s".to_string()], true).unwrap();
+        // 응답하지 않는 VM은 상태 조회부터 끝나지 않는다. 조회를 기다리다 그 프로세스를 끝낸다
+        assert!(fake.has("showvminfo uuid-w1-k8s(lab) --machinereadable (no response)"));
+        assert!(fake.has("kill VBoxHeadless uuid-w1-k8s(lab)"));
+        // -f가 아니면 프로세스를 끝내지 않는다(이 시험에서는 가짜 실행기가 조회를 기다리지 않는다)
+        assert_eq!(fake.vms.borrow()["w1-k8s(lab)"].state, "aborted");
+        // 응답하는 VM의 프로세스는 건드리지 않는다
+        halt(&e, &dir, &lab, &["cp-k8s".to_string()], true).unwrap();
+        assert!(!fake.has("kill VBoxHeadless uuid-cp-k8s(lab)"));
+        // destroy도 응답하지 않는 VM을 끝낸 뒤 지운다
+        fake.set_state("w1-k8s(lab)", "running");
+        fake.hung.borrow_mut().push("w1-k8s(lab)".into());
+        fake.log.borrow_mut().clear();
+        destroy(&e, &dir, &lab, &["w1-k8s".to_string()], true).unwrap();
+        let log = fake.log.borrow();
+        let pos = |s: &str| log.iter().position(|x| x.contains(s)).unwrap();
+        assert!(
+            pos("kill VBoxHeadless uuid-w1-k8s(lab)")
+                < pos("unregistervm uuid-w1-k8s(lab) --delete")
+        );
+    }
+
+    #[test]
+    fn waits_for_virtualbox_after_ending_a_vm_process() {
+        let unavailable = "VBoxManage.exe: error: Failed to get a console object from the direct session (RPC_S_SERVER_UNAVAILABLE/0x800706ba)";
+        let (fake, roots, dir, lab) = running("after-kill");
+        let (e, _) = env(&fake, roots, &[], true);
+        let hang = || fake.hung.borrow_mut().push("w1-k8s(lab)".into());
+        let w1 = ["w1-k8s".to_string()];
+        // 끝낸 직후의 조회가 답하지 않거나 실패해도 다시 묻고 계속한다
+        hang();
+        fake.after_kill
+            .borrow_mut()
+            .extend([None, Some(unavailable)]);
+        halt(&e, &dir, &lab, &w1, true).unwrap();
+        assert!(fake.after_kill.borrow().is_empty());
+        // VirtualBox가 끝까지 답하지 않으면 끝없이 기다리지 않고 알린다. VM은 지우지 않는다
+        fake.set_state("w1-k8s(lab)", "running");
+        fake.killed.set(false);
+        hang();
+        fake.after_kill.borrow_mut().extend([None; 12]);
+        let err = destroy(&e, &dir, &lab, &w1, true).unwrap_err();
+        assert!(err.contains("VirtualBox does not respond"), "{err}");
+        assert!(!fake
+            .log
+            .borrow()
+            .iter()
+            .any(|x| x.starts_with("unregistervm")));
+    }
+
+    #[test]
+    fn a_vm_that_dies_while_powering_off_is_still_deleted() {
+        let died = "VBoxManage: error: Failed to power off machine.\nVBoxManage: error: The VM session was aborted";
+        let locked = "VBoxManage: error: The machine is already locked by a session (or being locked or unlocked)";
+        let (fake, roots, dir, lab) = running("dies");
+        let (e, _) = env(&fake, roots, &[], true);
+        // 끄는 도중 VM 프로세스가 죽음(aborted), 다른 프로세스가 잠시 잡고 있음(그대로 실행 중)
+        fake.poweroff_errors
+            .borrow_mut()
+            .extend([(died, "aborted"), (locked, "running")]);
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        assert!(fake.poweroff_errors.borrow().is_empty());
+        assert!(fake.vms.borrow().keys().all(|k| !k.ends_with("(lab)")));
+        assert!(State::load(&dir).unwrap().nodes.is_empty());
+    }
+
+    #[test]
+    fn a_vm_that_stays_on_after_a_failed_poweroff_is_an_error() {
+        let (fake, roots, dir, lab) = running("stays-on");
+        let (e, _) = env(&fake, roots, &[], true);
+        fake.poweroff_errors
+            .borrow_mut()
+            .push(("VBoxManage: error: Something else", "running"));
+        let err = destroy(&e, &dir, &lab, &[], true).unwrap_err();
+        assert!(err.contains("Something else"), "{err}");
+        // 끄지 못한 VM이 있으면 아무것도 지우지 않는다
+        assert!(!fake
+            .log
+            .borrow()
+            .iter()
+            .any(|x| x.starts_with("unregistervm")));
+    }
+
+    #[test]
+    fn forced_destroy_powers_off_all_vms_before_deleting_any() {
+        let (fake, roots, dir, lab) = running("destroy-order");
+        let (e, _) = env(&fake, roots, &[], true);
+        fake.log.borrow_mut().clear();
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        let l = fake.log.borrow();
+        let last_off = l.iter().rposition(|x| x.ends_with(" poweroff")).unwrap();
+        let first_delete = l
+            .iter()
+            .position(|x| x.starts_with("unregistervm"))
+            .unwrap();
+        assert!(last_off < first_delete, "{l:?}");
+        assert_eq!(l.iter().filter(|x| x.ends_with(" poweroff")).count(), 3);
+    }
+
+    #[test]
     fn destroy_asks_unless_forced_and_forgets_the_vm() {
         let (fake, roots, dir, lab) = running("destroy");
         let (mut e, _) = env(&fake, roots, &[], true);
@@ -579,6 +762,11 @@ mod tests {
         });
         halt(&e, &dir, &lab, &[], false).unwrap();
         assert!(fake.has("controlvm uuid-cp-k8s(lab) poweroff"));
+    }
+
+    #[test]
+    fn halt_waits_longer_than_the_guest_waits_for_containers() {
+        assert!(guest::STOP_WAIT + Duration::from_secs(20) <= GRACEFUL_HALT);
     }
 
     #[test]

@@ -89,7 +89,10 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
 7. 부팅(VM이 멈춰 있을 때). 베이그런트는 부팅할 때마다 아래를 다시 적용한다(`action.rb`의 `action_boot`). 그래서 k8slabfile의 CPU나
    메모리를 바꾸면 다음 부팅에 반영된다.
    - `modifyvm`: 그룹(설정 파일의 그룹이 바뀌었을 때), CPU, 메모리, NIC1 NAT, NIC2 호스트 전용
-     네트워크, 케이블 연결
+     네트워크, 케이블 연결, 소리 장치 끄기
+   - 소리 장치(`--audio-enabled off`)는 베이그런트에 없는 처리다. amd64 box의 VM에는 켜져 있어 VBoxHeadless가 Windows의 소리 장치 모듈
+     (`MMDevAPI.dll`)을 불러온다. Windows 10과 VirtualBox 7.2.8에서 VM을 끄다가 이 모듈에서 VBoxHeadless가 죽은 일이 2번 있었다. 이때
+     Windows가 띄운 오류 창을 닫을 때까지 `controlvm poweroff`가 끝나지 않는다. 끄면 이 모듈을 불러오지 않는 것을 VM 로그로 확인했다
    - `--rtcuseutc on`, `--natdnsproxy1 on`: 베이그런트처럼 따로 실행하고 실패해도 넘어간다(`action/sane_defaults.rb`). VirtualBox 7.2
      도움말에 `--natdnsproxy` 옵션이 보이지 않아 한 명령에 묶으면 전체가 실패할 수 있다
    - NIC1의 포트 포워딩 규칙을 모두 지우고 SSH 규칙을 다시 적는다(아래 "SSH 포트"). amd64 box에는 `ssh`(2222) 규칙이 이미 들어 있어

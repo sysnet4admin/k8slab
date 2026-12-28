@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 /// 출력 종류
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +247,27 @@ pub fn online_cpus(r: &mut dyn Remote, cpus: u32) -> Result<(), String> {
     .map(|_| ())
 }
 
+/// 정상 종료할 때 게스트의 systemd가 서비스와 컨테이너 하나를 기다리는 시간. 쿠버네티스가 파드를 지울 때 기다리는 기본
+/// 시간(`terminationGracePeriodSeconds`)과 같다. `halt`가 기다리는 시간(`graceful_halt`)보다 짧아야 한다
+pub const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// 정상 종료를 보낸다. 종료하며 연결이 끊기므로 결과는 보지 않는다(베이그런트도 무시한다).
+///
+/// 종료 신호를 받고도 끝나지 않는 컨테이너가 있으면 systemd는 기본값인 1분 30초까지 기다린다. 그러면 `halt`가 먼저 전원을
+/// 끊으므로 끄기 직전에 이 시간을 [`STOP_WAIT`]으로 줄인다. systemd는 `daemon-reload`에서 이 값을 다시 읽어 이미 실행 중인
+/// 컨테이너에도 적용한다. `/run`에 적으므로 다음 부팅에는 남지 않는다. 줄이지 못해도 종료는 보낸다.
+///
+/// `daemon-reload`는 kubelet이 만든 `kubepods.slice`에서 `Conflicts=shutdown.target`을 없앤다(systemd 255, 만들 때
+/// `DefaultDependencies=no`를 주기 때문이다). 그러면 파드가 다른 서비스와 함께 종료 신호를 받지 못하고 맨 끝에 받는다.
+/// 그래서 그 설정을 함께 적어 끄는 순서를 그대로 둔다. 이 slice가 없는 VM에서는 아무 일도 하지 않는다
+pub fn power_off(r: &mut dyn Remote) {
+    let command = format!(
+        "r=/run/systemd\nmkdir -p $r/system.conf.d $r/system/kubepods.slice.d && printf '[Manager]\\nDefaultTimeoutStopSec={}s\\n' > $r/system.conf.d/k8slab.conf && printf '[Unit]\\nConflicts=shutdown.target\\nBefore=shutdown.target\\n' > $r/system/kubepods.slice.d/k8slab.conf && timeout 20 systemctl daemon-reload\nsystemctl poweroff",
+        STOP_WAIT.as_secs()
+    );
+    let _ = execute(r, true, &command, &mut |_, _| {});
+}
+
 /// 스크립트의 CRLF를 LF로 바꾼다. 파일 끝의 CR도 LF로 바꾼다.
 ///
 /// 베이그런트(`gsub(/\r\n?$/, "\n")`)는 다음 줄이 이어지는 CRLF를 LF 2개로 바꾼다. 그러면 줄 끝 `\`로 이어지는 명령이
@@ -411,6 +433,21 @@ mod tests {
             sent: Vec::new(),
             replies,
         }
+    }
+
+    #[test]
+    fn power_off_shortens_the_stop_timeout_first() {
+        let mut f = fake(vec![]);
+        power_off(&mut f);
+        assert_eq!(f.sent.len(), 1);
+        let (shell, stdin) = &f.sent[0];
+        assert_eq!(shell, "sudo -E -H bash -l");
+        let at = |s: &str| stdin.find(s).unwrap_or_else(|| panic!("{s}: {stdin}"));
+        // 셸의 printf가 줄을 바꾸므로 `\\n` 그대로 보낸다
+        assert!(at("'[Manager]\\nDefaultTimeoutStopSec=30s\\n'") < at("systemctl daemon-reload"));
+        assert!(at("'[Unit]\\nConflicts=shutdown.target\\n") < at("systemctl daemon-reload"));
+        // 시간을 줄이지 못해도 종료는 보내도록 줄을 나눈다
+        assert!(at("systemctl daemon-reload\n") < at("\nsystemctl poweroff\n"));
     }
 
     #[test]

@@ -47,9 +47,27 @@ w1-k8s-1.35.0             not created (virtualbox)
   GracefulHalt는 게스트가 준비되지 않으면 기다리지 않는다). 기다리는 동안 VM이 꺼지는 도중이면 `showvminfo`가 잠깐 "The object is
   not ready"(E_ACCESSDENIED)로 실패한다. 이때는 멈추지 않고 다시 묻는다(베이그런트 `read_state`도 `retryable: true`로 다시
   묻는다). 기다리는 시간이 끝날 때까지 실패하면 그 오류로 멈춘다.
+- 끄기 직전에 게스트의 systemd가 서비스와 컨테이너를 기다리는 시간을 30초로 줄인다(베이그런트와 다르다). 기본값은 1분 30초라서, 종료 신호를
+  받고도 끝나지 않는 컨테이너가 있으면 60초가 먼저 지나 전원을 끊게 된다. 두 가지를 확인했다. 하나는 종료 신호를 처리하지 않는
+  컨테이너(`sleep`만 실행하는 파드 등)다. 다른 하나는 kube-apiserver다. 10초 안에 끝날 때도 있지만 신호를 받고 60초 뒤에 끝나기도 하고, etcd가
+  먼저 꺼지면 75초 뒤에도 실행 중이었다. kube-apiserver의 데이터는 etcd에 있으므로 30초에 끝내도 잃는 것이 없다. 30초는 쿠버네티스가 파드를
+  지울 때 기다리는 기본 시간(`terminationGracePeriodSeconds`)과 같다. `/run/systemd/system.conf.d/k8slab.conf`에 적고 `systemctl daemon-reload`를 실행하면 이미 실행 중인
+  컨테이너에도 적용되고, `/run`은 메모리에 있어 다음 부팅에는 남지 않는다. 실습 파일을 바꾸지 않으므로 모든 실습과 이미 만든 VM에 적용된다.
+- 이때 `kubepods.slice`의 `Conflicts=shutdown.target`과 `Before=shutdown.target`도 함께 적는다. kubelet이 만든 이 slice에는 원래 이 설정이 있어 파드가
+  다른 서비스와 함께 종료 신호를 받는데, `daemon-reload`를 하면 사라진다(systemd 255). 그대로 두면 파드가 서비스와 마운트가 모두 정리된 뒤 맨 끝에
+  신호를 받는다. 시간만 줄이고 끄는 순서는 바꾸지 않는다.
 - 저장됨: `discardstate`로 저장 상태를 버린다. 일시 정지: 풀고 위와 같이 종료한다. gurumeditation: 바로 전원을 끊는다(ForcedHalt는
   running과 gurumeditation일 때만 끊는다). 꺼짐, aborted, aborted-saved 등: 아무것도 하지 않는다.
 - inaccessible인 VM은 알리고 건너뛴 뒤 나머지 VM을 계속 처리한다(베이그런트는 그 VM에서 멈춘다).
+- `controlvm poweroff`가 실패하면 상태를 다시 본다. 꺼졌거나 aborted이면(정상 종료가 끝난 직후였거나 끄는 도중 VM 프로세스가 죽음) 성공으로
+  보고 계속한다. 아직 켜져 있으면 그 오류로 멈춘다.
+- `-f`와 `destroy -f`: VM 프로세스가 응답하지 않으면 `showvminfo`와 `controlvm poweroff`가 끝나지 않는다. 그래서 다른 조회보다 먼저 VM마다
+  응답하는지 60초까지 보고, 전원을 끊을 때도 60초까지 기다린다. 넘으면 그 VM의 VBoxHeadless 프로세스를 UUID로 찾아 끝낸다. `-f`가 없는
+  `halt`, `destroy`와 `status`는 제한 시간 없이 기다린다.
+- VM 프로세스를 끝낸 뒤에는 꺼진 것(aborted)을 확인할 때까지 다시 묻는다. 끝낸 직후의 조회는 잠깐 실패할 수 있다. 1분쯤 지나도 VirtualBox가
+  답하지 않으면 VBoxSVC를 끝내거나 다시 시작하라고 알리고 멈춘다. VBoxSVC를 끝내면 실행 중인 다른 VM도 꺼지므로 k8slab이 직접 끝내지 않는다.
+- Windows에서는 VM 1대가 VBoxHeadless 프로세스 3개다. VM인 마지막 프로세스(`suplib-3rdchild`)만 끝낸다. 나머지는 스스로 끝난다. 3개를 앞에서부터
+  모두 끝내면 VM 프로세스가 끝나다 말고 남아 VBoxSVC가 답하지 않는 일이 잦다.
 
 ## destroy (`action_destroy`, `plugins/commands/destroy/command.rb`)
 
@@ -57,6 +75,10 @@ w1-k8s-1.35.0             not created (virtualbox)
   모두 거절하면 1, 일부만 거절하면 2로 끝난다(베이그런트와 같다).
 - 위 `halt`의 `-f`와 같이 종료한다(베이그런트 기본값 `force_halt: true`). 그다음 `unregistervm --delete`, 상태에서 그 노드를 지운다.
   inaccessible인 VM은 지우지 않고 건너뛴다.
+- `-f`이면 대상 VM을 모두 끈 뒤에 하나씩 지운다. 베이그런트는 VM마다 끄고 지운다. VM을 하나 지우면 VirtualBox 관리자 창의 선택이 다음 VM으로
+  옮겨 가 그 VM의 정보를 읽는데, 그 순간 그 VM을 끄고 지우면 관리자 창에 "가상 머신의 세션을 열 수 없습니다" 오류가 뜬다. 관리자 창을 열고
+  VM 4대를 지우는 것을 31번씩 비교하니 VM마다 끄고 지울 때는 16번, 모두 끈 뒤 지울 때는 0번 떴다. 끄지 못한 VM이 있으면 아무것도 지우지 않고
+  멈춘다. `-f`가 없으면 VM마다 묻기 때문에 묻고 끄고 지우는 순서를 그대로 둔다.
 - Windows에서는 전원을 끊은 직후 VM 프로세스가 끝나면서 `Logs\VBoxHardening.log`를 늦게 써서 `--delete`가 이 파일과 VM 폴더를
   남길 수 있다. 폴더가 남으면 같은 이름의 VM을 다시 만들 때 VirtualBox가 VM 폴더 이름을 바꾸지 못한다. 그래서 지우기 전에
   `CfgFile`로 VM 폴더를 알아 두고, 지운 뒤 그 폴더에 `Logs` 폴더만 남아 있으면 5초까지 다시 해 보며 지운다. 다른 파일이 있으면

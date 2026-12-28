@@ -42,6 +42,13 @@ pub(crate) struct Fake {
     pub(crate) reject_group: Option<String>,
     /// VM 이름 → 등록할 때의 그룹
     pub(crate) registered_group: RefCell<HashMap<String, String>>,
+    /// VM 프로세스가 응답하지 않는 VM의 이름. `controlvm poweroff`가 끝나지 않는다
+    pub(crate) hung: RefCell<Vec<String>>,
+    /// `controlvm poweroff`가 앞에서부터 하나씩 이 오류로 실패한다(오류, 그 뒤 VM의 상태)
+    pub(crate) poweroff_errors: RefCell<Vec<(&'static str, &'static str)>>,
+    /// VM 프로세스를 끝낸 뒤의 `showvminfo`가 앞에서부터 하나씩 이렇게 된다(None은 답하지 않음, Some은 그 오류로 실패)
+    pub(crate) after_kill: RefCell<Vec<Option<&'static str>>>,
+    pub(crate) killed: std::cell::Cell<bool>,
     pub(crate) fail_clone: bool,
     pub(crate) fail_ipconfig: bool,
     /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
@@ -109,7 +116,52 @@ pub(crate) fn fail(s: &str) -> Output {
     }
 }
 
+impl Fake {
+    fn is_hung(&self, id: &str) -> bool {
+        self.name_of(id)
+            .is_some_and(|n| self.hung.borrow().contains(&n))
+    }
+}
+
 impl Runner for &Fake {
+    fn run_within(
+        &self,
+        args: &[String],
+        _limit: std::time::Duration,
+    ) -> Result<Option<crate::vbox::Output>, String> {
+        if self.killed.get() && args[0] == "showvminfo" && !self.after_kill.borrow().is_empty() {
+            let r = self.after_kill.borrow_mut().remove(0);
+            self.log
+                .borrow_mut()
+                .push(format!("{} (after kill: {r:?})", args.join(" ")));
+            return Ok(r.map(fail));
+        }
+        // 응답하지 않는 VM은 상태 조회도 전원 끊기도 끝나지 않는다
+        if let [c, id, p] = args {
+            let stuck = (c == "controlvm" && p == "poweroff") || c == "showvminfo";
+            if stuck && self.is_hung(id) {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{} (no response)", args.join(" ")));
+                return Ok(None);
+            }
+        }
+        self.run(args).map(Some)
+    }
+
+    fn kill_vm_process(&self, uuid: &str) -> Result<usize, String> {
+        self.log
+            .borrow_mut()
+            .push(format!("kill VBoxHeadless {uuid}"));
+        let Some(n) = self.name_of(uuid) else {
+            return Ok(0);
+        };
+        self.hung.borrow_mut().retain(|x| x != &n);
+        self.killed.set(true);
+        self.set_state(&n, "aborted");
+        Ok(1)
+    }
+
     fn run(&self, args: &[String]) -> Result<Output, String> {
         self.log.borrow_mut().push(args.join(" "));
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -243,6 +295,11 @@ impl Runner for &Fake {
             }
             ["controlvm", id, "poweroff"] => {
                 let n = self.name_of(id).unwrap();
+                if !self.poweroff_errors.borrow().is_empty() {
+                    let (error, state) = self.poweroff_errors.borrow_mut().remove(0);
+                    self.set_state(&n, state);
+                    return Ok(fail(error));
+                }
                 let st = self.vms.borrow()[&n].state.clone();
                 if !matches!(st.as_str(), "running" | "paused" | "gurumeditation") {
                     return Ok(fail(&format!(

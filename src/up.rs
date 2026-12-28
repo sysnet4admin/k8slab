@@ -485,6 +485,9 @@ fn boot_settings(
         }
         push(&["--nictype2", "82540EM", "--cableconnected2", "on"]);
     }
+    // amd64 box의 VM에는 소리 장치가 켜져 있다. 실습에 필요 없고, Windows에서는 VM 프로세스가 전원을 끄다가 소리 장치
+    // 모듈(MMDevAPI.dll)에서 죽어 오류 창을 닫을 때까지 `destroy`가 멈춘 일이 있다. 끄면 그 모듈을 불러오지 않는다
+    push(&["--audio-enabled", "off"]);
     a
 }
 
@@ -2147,7 +2150,8 @@ provision = [{ script = "a.sh" }]
         assert!(fake.has("modifyvm uuid-cp-k8s(lab) --macaddress1 08002726B90E"));
         assert!(fake.has(
             "modifyvm uuid-cp-k8s(lab) --groups /k8s-lab --cpus 2 --memory 2048 --nic1 nat \
-             --nic2 hostonlynet --host-only-net2 k8slab-192.168.1 --nictype2 82540EM --cableconnected2 on"
+             --nic2 hostonlynet --host-only-net2 k8slab-192.168.1 --nictype2 82540EM --cableconnected2 on \
+             --audio-enabled off"
         ));
         // box의 기본 규칙을 지우고 SSH 규칙 1개만 남는다
         assert_eq!(fake.rules("cp-k8s(lab)"), ["ssh,tcp,,60010,,22"]);

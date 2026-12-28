@@ -567,7 +567,7 @@ fn env() -> Result<up::Env<vbox::VBoxManage>, String> {
                 .map(|d| d.as_secs())
                 .unwrap_or(0)
         }),
-        graceful_halt: std::time::Duration::from_secs(60),
+        graceful_halt: manage::GRACEFUL_HALT,
         new_uuid: Box::new(new_uuid),
         hypervisor,
         host_settings: Box::new(host_settings),

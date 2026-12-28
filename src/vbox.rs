@@ -19,6 +19,17 @@ pub struct Output {
 /// `VBoxManage` 인자를 받아 실행한다
 pub trait Runner {
     fn run(&self, args: &[String]) -> Result<Output, String>;
+
+    /// `limit` 안에 끝나지 않으면 그 명령을 끝내고 None을 돌려준다. 강제로 전원을 끊을 때만 사용한다([`Vbox::poweroff_or_kill`]).
+    /// 그 밖의 호출은 끝날 때까지 기다린다
+    fn run_within(&self, args: &[String], _limit: Duration) -> Result<Option<Output>, String> {
+        self.run(args).map(Some)
+    }
+
+    /// 그 VM의 프로세스(VBoxHeadless)를 끝내고 끝낸 수를 돌려준다
+    fn kill_vm_process(&self, _uuid: &str) -> Result<usize, String> {
+        Ok(0)
+    }
 }
 
 /// 실제 `VBoxManage`
@@ -103,18 +114,23 @@ impl VBoxManage {
     }
 }
 
+impl VBoxManage {
+    fn command(&self, args: &[String]) -> Command {
+        let mut cmd = Command::new(&self.path);
+        if let Some(d) = &self.dir {
+            cmd.current_dir(d);
+        }
+        cmd.args(args).env("LANG", "C").env("LC_ALL", "C");
+        cmd
+    }
+}
+
 impl Runner for VBoxManage {
     fn run(&self, args: &[String]) -> Result<Output, String> {
         let mut last = Output::default();
         for attempt in 0..3 {
-            let mut cmd = Command::new(&self.path);
-            if let Some(d) = &self.dir {
-                cmd.current_dir(d);
-            }
-            let out = cmd
-                .args(args)
-                .env("LANG", "C")
-                .env("LC_ALL", "C")
+            let out = self
+                .command(args)
                 .output()
                 .map_err(|e| format!("failed to run VBoxManage: {e}"))?;
             last = Output {
@@ -123,15 +139,130 @@ impl Runner for VBoxManage {
                 stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             };
             // 다른 프로세스가 VM을 잠시 잡고 있으면 실패한다. 잠시 뒤 다시 실행한다
-            let locked = last.stderr.contains("is already locked")
-                || last.stderr.contains("VBOX_E_INVALID_OBJECT_STATE");
-            if last.ok || !locked || attempt == 2 {
+            if last.ok || !locked(&last.stderr) || attempt == 2 {
                 break;
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(LOCK_WAIT);
         }
         Ok(last)
     }
+
+    fn run_within(&self, args: &[String], limit: Duration) -> Result<Option<Output>, String> {
+        use std::io::Read;
+        use std::process::Stdio;
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to run VBoxManage: {e}"))?;
+        // 출력이 파이프를 채워 멈추지 않도록 따로 읽는다
+        let reader = |pipe: Option<Box<dyn Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut p) = pipe {
+                    let _ = p.read_to_end(&mut buf);
+                }
+                buf
+            })
+        };
+        let out = reader(
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        );
+        let err = reader(
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        );
+        let start = std::time::Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break s,
+                Ok(None) if start.elapsed() < limit => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Ok(None) => {
+                    // 끝낸 프로세스의 자식이 파이프를 잡고 있을 수 있으므로 출력은 기다리지 않는다
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Ok(None);
+                }
+                Err(e) => return Err(format!("failed to wait for VBoxManage: {e}")),
+            }
+        };
+        let (stdout, stderr) = (
+            out.join().unwrap_or_default(),
+            err.join().unwrap_or_default(),
+        );
+        Ok(Some(Output {
+            ok: status.success(),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        }))
+    }
+
+    fn kill_vm_process(&self, uuid: &str) -> Result<usize, String> {
+        kill_vm_processes(uuid)
+    }
+}
+
+/// `ps -axo pid=,args=`의 출력에서 그 VM의 프로세스(`VBoxHeadless ... --startvm <UUID>`)의 PID
+#[cfg_attr(windows, allow(dead_code))]
+fn vm_pids(ps: &str, uuid: &str) -> Vec<u32> {
+    ps.lines()
+        .filter(|l| l.contains("VBoxHeadless") && l.contains(uuid))
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+
+/// 그 VM의 프로세스를 끝내고 끝낸 수를 돌려준다. VM 프로세스가 응답하지 않으면 VBoxManage로는 전원을 끊을 수 없다
+#[cfg(unix)]
+fn kill_vm_processes(uuid: &str) -> Result<usize, String> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+        .map_err(|e| format!("failed to run ps: {e}"))?;
+    let pids = vm_pids(&String::from_utf8_lossy(&out.stdout), uuid);
+    for pid in &pids {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+    Ok(pids.len())
+}
+
+#[cfg(windows)]
+fn kill_vm_processes(uuid: &str) -> Result<usize, String> {
+    // UUID는 16진수와 `-`뿐이다. 다른 글자가 있으면 명령에 넣지 않는다
+    if uuid.is_empty() || !uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Ok(0);
+    }
+    // Windows에서는 VM 1대가 VBoxHeadless 3개다(보호용으로 2번 다시 실행한다). VM은 마지막 것(`...-suplib-3rdchild`)이고, 이것을 끝내면
+    // 나머지는 스스로 끝난다. 앞의 것부터 모두 끝내면 VM 프로세스가 끝나다 말고 남아 VBoxSVC가 어떤 명령에도 답하지 않는다
+    // (Windows 10, VirtualBox 7.2.8에서 되풀이해 확인)
+    let script = format!(
+        "$all = @(Get-CimInstance Win32_Process -Filter \"Name='VBoxHeadless.exe'\" | \
+         Where-Object {{ $_.CommandLine -like '*{uuid}*' }}); \
+         $vm = @($all | Where-Object {{ $_.CommandLine -like '*suplib-3rdchild*' }}); \
+         if (-not $vm.Count) {{ $vm = $all }}; \
+         $vm | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }}"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("failed to run powershell: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.trim().parse::<u32>().is_ok())
+        .count())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn kill_vm_processes(_uuid: &str) -> Result<usize, String> {
+    Ok(0)
 }
 
 /// VM의 상태
@@ -507,9 +638,109 @@ impl<R: Runner> Vbox<R> {
             .map(|_| ())
     }
 
-    /// 전원을 바로 끊는다(베이그런트 ForcedHalt)
+    /// 전원을 바로 끊는다(베이그런트 ForcedHalt). 이미 꺼진 VM이면 성공이다. 정상 종료를 기다리던 시간이 끝나는 순간에 VM이
+    /// 꺼지면 VirtualBox가 "is not currently running"으로 실패한다
     pub fn poweroff(&self, vm: &str) -> Result<(), String> {
-        self.must(&["controlvm", vm, "poweroff"]).map(|_| ())
+        match self.must(&["controlvm", vm, "poweroff"]) {
+            Err(_) if self.went_off(vm) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    /// 전원 끊기가 실패한 뒤 VM이 꺼져 있는지. 이미 꺼져 있었거나 끄는 도중 VM 프로세스가 죽었으면(aborted) 할 일은 끝났다.
+    /// 상태가 바뀌는 도중(stopping 등)이면 잠시 다시 묻는다
+    fn went_off(&self, vm: &str) -> bool {
+        for _ in 0..5 {
+            match self.info(vm) {
+                Ok(Some(i)) => match i.state {
+                    VmState::PowerOff | VmState::Aborted => return true,
+                    VmState::Running | VmState::Paused | VmState::Saved => return false,
+                    VmState::Other(_) => {}
+                },
+                Ok(None) => return false,
+                Err(_) => {}
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        false
+    }
+
+    /// VM 프로세스가 응답하지 않으면 그 프로세스를 끝낸다(`halt -f`, `destroy`). 끝냈으면 true다. 응답하지 않는 VM은 상태
+    /// 조회(`showvminfo`)부터 끝나지 않으므로, 강제로 끄거나 지울 때는 다른 조회보다 먼저 이것을 부른다. `uuid`는 VM의
+    /// UUID여야 한다
+    pub fn end_if_hung(&self, uuid: &str, limit: Duration) -> Result<bool, String> {
+        let args: Vec<String> = ["showvminfo", uuid, "--machinereadable"]
+            .map(String::from)
+            .to_vec();
+        if self.runner.run_within(&args, limit)?.is_some() {
+            return Ok(false);
+        }
+        self.kill(uuid, &args, limit)?;
+        Ok(true)
+    }
+
+    /// 응답하지 않는 VM의 프로세스를 끝내고, VirtualBox가 VM이 꺼진 것을 알 때까지 기다린다. `args`는 응답이 없던 명령이다(오류에 적는다)
+    fn kill(&self, uuid: &str, args: &[String], limit: Duration) -> Result<(), String> {
+        if self.runner.kill_vm_process(uuid)? == 0 {
+            return Err(format!(
+                "VBoxManage {} did not respond within {}s, and the VM process (VBoxHeadless) was not found. \
+                 End that process in Activity Monitor or Task Manager, then run the command again",
+                args.join(" "),
+                limit.as_secs()
+            ));
+        }
+        // 끝낸 직후에는 상태 조회가 잠깐 실패하거나(Windows의 RPC_S_SERVER_UNAVAILABLE) running으로 나온다. 드물게 VirtualBox
+        // 서비스(VBoxSVC)가 멈춰 어떤 명령에도 답하지 않으므로 조회마다 제한 시간을 둔다
+        let ask: Vec<String> = ["showvminfo", uuid, "--machinereadable"]
+            .map(String::from)
+            .to_vec();
+        for _ in 0..12 {
+            if let Some(out) = self.runner.run_within(&ask, Duration::from_secs(5))? {
+                let off = |i: &VmInfo| {
+                    matches!(
+                        i.state,
+                        VmState::PowerOff | VmState::Aborted | VmState::Saved
+                    )
+                };
+                if out.ok && parse_vm_info(&out.stdout).as_ref().is_ok_and(off) {
+                    return Ok(());
+                }
+                std::thread::sleep(KILL_POLL);
+            }
+        }
+        Err(
+            "VirtualBox does not respond after ending the VM process. Close VirtualBox, end VBoxSVC in Activity Monitor or \
+             Task Manager (or restart the computer), then run the command again. Other running VMs stop when VBoxSVC ends"
+                .into(),
+        )
+    }
+
+    /// 강제로 전원을 끊는다(`halt -f`, `destroy`). VM 프로세스가 응답하지 않으면 `controlvm poweroff`가 끝나지 않으므로 `limit`만큼
+    /// 기다린 뒤 그 프로세스를 직접 끝낸다. 프로세스를 끝냈으면 true다. `uuid`는 VM의 UUID여야 한다(프로세스를 UUID로 찾는다)
+    pub fn poweroff_or_kill(&self, uuid: &str, limit: Duration) -> Result<bool, String> {
+        let args: Vec<String> = ["controlvm", uuid, "poweroff"].map(String::from).to_vec();
+        let mut got = self.runner.run_within(&args, limit)?;
+        for _ in 0..2 {
+            // 다른 프로세스가 VM을 잠시 잡고 있으면 잠시 뒤 다시 한다(`run`과 같다)
+            if !got.as_ref().is_some_and(|o| !o.ok && locked(&o.stderr)) {
+                break;
+            }
+            std::thread::sleep(LOCK_WAIT);
+            got = self.runner.run_within(&args, limit)?;
+        }
+        match got {
+            Some(out) if out.ok && !out.stderr.contains("VBoxManage: error:") => Ok(false),
+            Some(_) if self.went_off(uuid) => Ok(false),
+            Some(out) => Err(format!(
+                "VBoxManage {} failed: {}",
+                args.join(" "),
+                out.stderr.trim()
+            )),
+            None => {
+                self.kill(uuid, &args, limit)?;
+                Ok(true)
+            }
+        }
     }
 
     /// 저장된 상태를 버린다(베이그런트 DiscardState)
@@ -630,6 +861,17 @@ fn parse_version(s: &str) -> Result<(u32, u32), String> {
             s.trim()
         )),
     }
+}
+
+/// 다른 프로세스가 VM을 잡고 있어 실패했을 때 다시 하기 전에 기다리는 시간
+const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 2000 });
+
+/// VM 프로세스를 끝낸 뒤 상태를 다시 묻는 간격
+const KILL_POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 2000 });
+
+/// 다른 프로세스가 VM을 잠시 잡고 있을 때의 VBoxManage 오류인지
+fn locked(stderr: &str) -> bool {
+    stderr.contains("is already locked") || stderr.contains("VBOX_E_INVALID_OBJECT_STATE")
 }
 
 /// VirtualBox에 등록된 디스크 1개
@@ -844,6 +1086,59 @@ fn parse_bridged(s: &str) -> Vec<Bridged> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_process_of_a_vm() {
+        let ps = "42072 /Applications/VirtualBox.app/Contents/MacOS/VBoxHeadless --comment w1-k8s(k8slab-cks) --startvm 29e9ea04-a603 --vrde config\n\
+            42101 /Applications/VirtualBox.app/Contents/MacOS/VBoxHeadless --comment cp-k8s(k8slab-cks) --startvm 4c512e9a-2bb9 --vrde config\n\
+              913 /Applications/VirtualBox.app/Contents/MacOS/VBoxSVC --auto-shutdown\n\
+             5000 grep 29e9ea04-a603\n";
+        assert_eq!(vm_pids(ps, "29e9ea04-a603"), [42072]);
+        assert_eq!(vm_pids(ps, "4c512e9a-2bb9"), [42101]);
+        assert!(vm_pids(ps, "ffffffff").is_empty());
+    }
+
+    /// 가짜 VBoxManage(셸 스크립트)로 끝나지 않는 명령을 본다
+    #[cfg(unix)]
+    #[test]
+    fn stops_waiting_for_a_command_that_does_not_respond() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("k8slab-vbox-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let script = d.join("VBoxManage");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  hang) sleep 30 ;;\n  big) head -c 300000 /dev/zero | tr '\\0' x; echo oops >&2; exit 3 ;;\n  *) echo \"ran $*\" ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let vbox = VBoxManage {
+            path: script,
+            dir: None,
+        };
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // 보통의 호출은 그대로다
+        let out = vbox.run(&args(&["list", "vms"])).unwrap();
+        assert!(out.ok && out.stdout == "ran list vms\n", "{out:?}");
+        // 출력이 파이프보다 커도 멈추지 않고 종료 코드와 표준 오류를 읽는다
+        let out = vbox
+            .run_within(&args(&["big"]), Duration::from_secs(20))
+            .unwrap()
+            .unwrap();
+        assert!(!out.ok && out.stdout.len() == 300_000 && out.stderr == "oops\n");
+        // 끝나지 않는 명령은 기다리는 시간이 지나면 끝내고 None이다
+        let start = std::time::Instant::now();
+        let got = vbox
+            .run_within(&args(&["hang", "uuid-1"]), Duration::from_millis(300))
+            .unwrap();
+        assert!(got.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn reads_disks_and_finds_linked_clones() {

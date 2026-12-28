@@ -39,12 +39,13 @@ else
   NFS="nfs-common"
 fi
 # one install for everything (each apt-get install runs the dpkg triggers again)
+# crictl comes from cri-tools. The kubeadm package of Kubernetes 1.37 no longer depends on it, so name it here.
 # shellcheck disable=SC2086
-if ! apt-get install -y $NFS kubelet kubectl kubeadm containerd.io="$CTRD_VER"; then
+if ! apt-get install -y $NFS kubelet kubectl kubeadm cri-tools containerd.io="$CTRD_VER"; then
   echo "k8slab: install failed with the quick package lists; running a full apt-get update and trying again"
   apt-get update
   # shellcheck disable=SC2086
-  apt-get install -y $NFS kubelet kubectl kubeadm containerd.io="$CTRD_VER"
+  apt-get install -y $NFS kubelet kubectl kubeadm cri-tools containerd.io="$CTRD_VER"
 fi
 # Hold the versions so that a later apt upgrade does not change them
 apt-mark hold kubelet kubectl kubeadm containerd.io

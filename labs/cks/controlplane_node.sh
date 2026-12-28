@@ -24,9 +24,14 @@ curl -fsSL --retry 3 "https://github.com/cilium/cilium-cli/releases/download/v$C
 # - Pods get addresses from the range given to kubeadm above. Cilium's own default (10.0.0.0/8) overlaps the
 #   VirtualBox NAT network of the VMs (10.0.2.0/24).
 # - One operator is enough for a lab (the default is two, on different nodes).
+# - Cilium talks to the API server at its node address, not at the Service address (10.96.0.1). Without this, a
+#   Cilium pod that restarts on a worker cannot start: once Cilium's own firewall rules exist, its connection to
+#   10.96.0.1 leaves with the address of the VirtualBox NAT interface (10.0.2.15, the same on every VM).
 cilium install --version "$CILIUM_V" \
   --set ipam.operator.clusterPoolIPv4PodCIDRList=172.16.0.0/16 \
-  --set operator.replicas=1
+  --set operator.replicas=1 \
+  --set k8sServiceHost=192.168.1.10 \
+  --set k8sServicePort=6443
 # Wait until Cilium runs on this node, so that the node is Ready before the next steps
 kubectl -n kube-system rollout status daemonset/cilium --timeout=10m \
   && kubectl wait --for=condition=Ready node/cp-k8s --timeout=2m \

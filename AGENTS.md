@@ -118,7 +118,7 @@ cargo run -- convert --check <폴더>    # k8slabfile과 Vagrantfile이 같은 �
     소문자로 시작하고 마침표를 찍지 않는다. 끝에서 보여 줄 때 첫 글자를 대문자로 바꾼다(`main.rs`의 `sentence`).
   - Windows 메뉴 이름 대신 언어와 관계없는 명령(`optionalfeatures`, `start windowsdefender://coreisolation`)을 안내한다. 수강생의
     Windows는 한국어라 영어 메뉴 이름으로는 찾기 어렵다.
-- 바뀐 것은 `CHANGELOG.md`에 버전마다 적는다. 공개 저장소의 커밋은 내보낸 스냅숏이라 커밋 기록으로는 무엇이 바뀌었는지 알 수
+- 바뀐 것은 `CHANGELOG.md`에 버전마다 적는다. 공개 저장소의 커밋은 내보낸 스냅샷이라 커밋 기록으로는 무엇이 바뀌었는지 알 수
   없기 때문이다. 수강생에게 보이는 동작(출력, 옵션, 지원 범위, 고친 문제)만 적고 내부 구조 변경은 적지 않는다. 릴리스 노트는 그
   버전의 절에 설치 명령을 더해 만든다.
 - 릴리스는 `v*` 태그로 한다. 태그를 올리면 Release 워크플로가 실행 파일과 SHA256SUMS를 Releases에 올린다. `-`가 들어간

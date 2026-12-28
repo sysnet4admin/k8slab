@@ -92,8 +92,8 @@ k8slab status [이름...]                   # VM 상태를 보여 줍니다
 k8slab ssh <이름> [-c "명령"]             # VM에 접속하거나 명령 1개를 실행합니다
 k8slab halt [이름...] [-f]                # VM을 종료합니다
 k8slab destroy [이름...] [-f]             # VM과 디스크를 지웁니다
-k8slab snapshot save [이름] <스냅숏> [-f]
-k8slab snapshot restore [이름] <스냅숏> [--no-provision] [--no-start]
+k8slab snapshot save [이름] <스냅샷> [-f]
+k8slab snapshot restore [이름] <스냅샷> [--no-provision] [--no-start]
 k8slab snapshot list [이름...]
 k8slab up cks             # 빈 폴더에서 시험용 실습(cks, ckad, cka)을 만들어 시작합니다(0.3.0부터)
 k8slab init [실습]        # 기본 실습(또는 cks, ckad, cka)의 k8slabfile과 스크립트만 만듭니다
@@ -495,7 +495,7 @@ k8slab은 box를 VirtualBox에 VM 1대로 가져와 기본 이미지로 두고 �
 | 크기 | 약 3 GB(arm64 기준). CPU와 메모리는 사용하지 않습니다. 부팅하지 않는 VM입니다 |
 | 개수 | box 버전과 아키텍처마다 1개입니다. 지금 box는 1.0.0 하나이므로 1개입니다 |
 
-- 기본 이미지는 커지지 않습니다. 부팅하지 않고 스냅숏 `base`로 고정해 두어 디스크 파일이 바뀌지 않습니다. 사용하면서 커지는 것은
+- 기본 이미지는 커지지 않습니다. 부팅하지 않고 스냅샷 `base`로 고정해 두어 디스크 파일이 바뀌지 않습니다. 사용하면서 커지는 것은
   실습 VM의 디스크이고 `k8slab destroy`로 지워집니다.
 - 0.3.1부터 VirtualBox 관리자 창의 VM 목록에는 보이지 않습니다. 직접 다룰 VM이 아니기 때문입니다. `VBoxManage list vms`에는 보입니다.
   관리자 창에서도 보려면 `VBoxManage setextradata "<이름>" GUI/HideFromManager false`를 실행합니다.

@@ -36,7 +36,7 @@ provision = [
 # Worker Nodes #
 #==============#
 [[node]]
-count = "{N}"
+count = "{N}"  # {i} is the VM number: 1, 2, 3, ...
 name = "w{i}-k8s-{k8s_V[0..5]}"
 vm_name = "w{i}-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
 hostname = "w{i}-k8s"

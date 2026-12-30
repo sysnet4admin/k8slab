@@ -457,7 +457,7 @@ pub fn write(t: &Template) -> String {
         s.push_str("[[node]]\n");
         let note = |k: &str| n.notes.get(k).map(String::as_str);
         if let Some(c) = &n.count {
-            line(&mut s, "count", &num_text(c), None);
+            line(&mut s, "count", &num_text(c), Some(INDEX_NOTE));
         }
         line(&mut s, "name", &quote(&n.name), note("name"));
         opt(&mut s, "vm_name", &n.vm_name, note("vm_name"));
@@ -494,6 +494,10 @@ pub fn write(t: &Template) -> String {
     }
     s
 }
+
+/// `count` 줄에 붙이는 설명. Vagrantfile에서는 `(1..N).each do |i|`가 `i`를 정하지만 k8slabfile에는 그 줄이 없어서, 처음 보는
+/// 사람은 `[vars]`에 없는 `{i}`가 어디서 왔는지 알 수 없다
+const INDEX_NOTE: &str = "# {i} is the VM number: 1, 2, 3, ...";
 
 fn line(s: &mut String, k: &str, v: &str, comment: Option<&str>) {
     let _ = write!(s, "{k} = {v}");

@@ -33,6 +33,8 @@ k8slab은 강의와 책의 Vagrantfile을 그대로 읽어 VirtualBox에 쿠버�
   프로그래밍 기능을 k8slabfile에 다시 만들지 않는다.
 - 형식이나 표기를 바꾸자는 제안은 유지보수가 쉬워진다는 근거가 있을 때만 한다. 다른 도구(Helm 등)에서 익숙하다는 것은 근거가
   아니다.
+- `{i}`는 파일 안에 정한 곳이 없어 처음 보는 사람에게 이상해 보인다. 표기는 그대로 두고 `count` 줄의 주석으로 설명한다. README 예제,
+  실습 템플릿, `convert`가 만드는 파일에 있다. `count`가 있는 노드를 더하면 같은 주석을 단다.
 - 내부 모델(`src/lab/mod.rs`)은 베이그런트의 개념(provider, forwarded_port 등)이 아니라 k8slab의 개념(노드, IP, SSH 포트, 프로비저닝)으로
   둔다. Vagrantfile은 이 모델로 바꿔서 읽는다. 그래야 Vagrantfile 해석을 지워도 나머지가 그대로 남는다.
 - 모든 VM에 공통인 box와 VirtualBox 그룹은 `[lab]`에 둔다. 모르는 키와 옮길 수 없는 설정은 조용히 버리지 않고 오류로 알린다.

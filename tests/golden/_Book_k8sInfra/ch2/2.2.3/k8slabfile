@@ -24,7 +24,7 @@ provision = [
 # Added Nodes #
 #=============#
 [[node]]
-count = 3
+count = 3  # {i} is the VM number: 1, 2, 3, ...
 name = "w{i}-k8s"
 vm_name = "w{i}-k8s(github_SysNet4Admin)"
 hostname = "w{i}-k8s"

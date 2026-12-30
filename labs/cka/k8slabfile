@@ -51,14 +51,14 @@ background. Open another terminal and run:
 # Worker Nodes #
 #==============#
 [[node]]
-count = "{N}"
-name = "w{i}-k8s"
+count = "{N}"              # Makes N VMs. {i} is the VM number: 1, 2, ...
+name = "w{i}-k8s"          # w1-k8s, w2-k8s, ...
 vm_name = "w{i}-k8s(k8slab-cka)"
 hostname = "w{i}-k8s"
 cpus = 1
 memory = 2048
-ip = "192.168.1.10{i}"
-ssh_port = "6010{i}"
+ip = "192.168.1.10{i}"     # 192.168.1.101, 192.168.1.102, ...
+ssh_port = "6010{i}"       # 60101, 60102, ...
 provision = [
   { script = "k8s_env_build.sh", args = ["{N}", "{k8s_minor}"], title = "Set up base environment", secs = 1 },
   { script = "k8s_pkg_cfg.sh", args = ["{ctrd_minor}", "W", "prev"], title = "Install Kubernetes and containerd", secs = 50 },

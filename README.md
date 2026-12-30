@@ -364,6 +364,9 @@ k8slabfile을 먼저 읽습니다.
 프로그램이 아니라 데이터 파일입니다. 자주 바꾸는 값(워커 수, 버전 등)을 맨 위 `[vars]`에 모아 두고 VM은 `키 = 값`으로 적습니다.
 `[vars]`의 값을 바꾸면 그 값을 참조하는 VM 설정이 따라 바뀝니다.
 
+중괄호(`{N}`, `{i}`)는 TOML 문법이 아니라 k8slab이 값을 넣는 자리입니다. `{i}`에는 `count`로 만드는 VM의 번호(1, 2, 3)가
+들어갑니다.
+
 ```toml
 [vars]
 N = 3                                    # 워커 수
@@ -390,14 +393,14 @@ provision = [
 ]
 
 [[node]]
-count = "{N}"
-name = "w{i}-k8s-{k8s_V[0..5]}"
+count = "{N}"                      # N대를 만듭니다. {i}에는 1, 2, 3이 차례로 들어갑니다
+name = "w{i}-k8s-{k8s_V[0..5]}"    # w1-k8s-1.35.0, w2-k8s-1.35.0, w3-k8s-1.35.0
 vm_name = "w{i}-k8s-{k8s_V[0..5]}(github_SysNet4Admin)"
 hostname = "w{i}-k8s"
 cpus = 1
 memory = 1024
-ip = "192.168.1.10{i}"
-ssh_port = "6010{i}"
+ip = "192.168.1.10{i}"             # 192.168.1.101, 192.168.1.102, 192.168.1.103
+ssh_port = "6010{i}"               # 60101, 60102, 60103
 provision = [
   { script = "k8s_env_build.sh", args = ["{N}", "{k8s_V[0..3]}"] },
   { script = "k8s_pkg_cfg.sh", args = ["{k8s_V}", "{ctrd_V}", "W"] },

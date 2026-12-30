@@ -514,3 +514,9 @@ k8slab은 box를 VirtualBox에 VM 1대로 가져와 기본 이미지로 두고 �
 - box: `sysnet4admin/Ubuntu-k8s`
 - 하이퍼바이저: VirtualBox 7.1 이상
 - 호스트: Windows, macOS(Apple Silicon, Intel)
+
+## 라이선스
+
+k8slab은 MIT 라이선스로 배포합니다([LICENSE](LICENSE)). 베이그런트(Vagrant)로 만든 실습과 똑같이 동작하도록 VM 안에서 실행하는 셸 명령 일부는 베이그런트의 명령을 그대로 사용합니다. 출처와 저작권 표시는 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다.
+
+베이그런트는 HashiCorp의 상표이고 VirtualBox는 Oracle의 상표입니다. k8slab은 HashiCorp, IBM, Oracle과 관련이 없는 독립 프로젝트입니다.

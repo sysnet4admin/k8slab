@@ -107,3 +107,12 @@ later), so you cannot select text with the mouse until they finish.
 - Box: `sysnet4admin/Ubuntu-k8s`
 - Hypervisor: VirtualBox 7.1 or later
 - Host: Windows, macOS (Apple Silicon, Intel)
+
+## License
+
+k8slab is released under the MIT License ([LICENSE](LICENSE)). So that labs written for Vagrant work the same way, some of the
+shell commands it runs inside the VM are taken from Vagrant as they are. The sources and copyright notices are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Vagrant is a trademark of HashiCorp and VirtualBox is a trademark of Oracle. k8slab is an independent project that is not
+affiliated with HashiCorp, IBM, or Oracle.

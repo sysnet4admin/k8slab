@@ -34,16 +34,19 @@ jobs:
         run: |
           # 설치 스크립트(install.sh, install.ps1)가 releases/latest/download/<이름>으로 받을 수 있게 이름에 버전을 넣지 않는다
           mkdir -p dist
+          # 표준 라이브러리의 고지는 빌드에 사용한 Rust에 든 파일을 그대로 넣는다. 파일이 없으면 여기서 멈춘다
+          cp "$(rustc --print sysroot | tr '\\' '/')/share/doc/rust/COPYRIGHT-library.html" RUST-STD-COPYRIGHT.html
+          docs=(LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt RUST-STD-COPYRIGHT.html README.md)
           for t in ${{ matrix.targets }}; do
             rustup target add "$t"
             cargo build --release --locked --target "$t"
             name="k8slab-$t"
             if [[ "$t" == *windows* ]]; then
               cp "target/$t/release/k8slab.exe" .
-              7z a "dist/$name.zip" k8slab.exe LICENSE THIRD-PARTY-NOTICES.md README.md >/dev/null
+              7z a "dist/$name.zip" k8slab.exe "${docs[@]}" >/dev/null
             else
               cp "target/$t/release/k8slab" .
-              tar -czf "dist/$name.tar.gz" k8slab LICENSE THIRD-PARTY-NOTICES.md README.md
+              tar -czf "dist/$name.tar.gz" k8slab "${docs[@]}"
             fi
           done
           ls -l dist

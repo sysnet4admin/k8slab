@@ -80,6 +80,7 @@ Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용�
 | `labs/default/` | 기본 실습 템플릿(`up default`, `init`). main의 것을 k8slab이 받아 사용하고 릴리스할 때의 것은 실행 파일에 넣는다(`src/default_lab.rs`) |
 | `labs/cks/`, `labs/ckad/`, `labs/cka/` | 시험용 실습 템플릿(`up cks`, `up ckad`, `up cka`, `init <이름>`). 받는 방법은 기본 실습과 같다. `labs/ckad/`와 `labs/cka/`에서 기본 실습과 이름이 같은 스크립트는 내용도 같게 둔다(`labs/cka/k8s_pkg_cfg.sh`만 다르다) |
 | `THIRD-PARTY-NOTICES.md` | 베이그런트에서 온 부분의 출처, 저작권 표시, 라이선스와 상표 안내. 릴리스 압축 파일에도 들어간다 |
+| `THIRD-PARTY-LICENSES.txt` | 실행 파일에 들어가는 Rust 라이브러리의 저작권 표시와 라이선스. `tools/third-party-licenses.py`가 만들고 의존성과 맞는지 `tests/licenses.rs`가 본다. 의존성을 바꾸면 다시 만든다 |
 | `install.sh`, `install.ps1` | 설치 스크립트(macOS, Windows). Releases에서 받아 SHA-256을 확인하고 `~/.k8slab/bin`에 둔 뒤 PATH에 더한다 |
 | `tests/` | 해석기와 oracle 비교(`fixtures.rs`, 시험 자료 `fixtures/`), 변환 시험과 골든 파일(`convert.rs`, `golden/`), 실제 sshd 시험(`ssh.rs`) |
 | `docs/` | `up`과 나머지 명령의 설계 |
@@ -95,6 +96,7 @@ tools/sync-fixtures.sh   # 대상 저장소에서 Vagrantfile과 정답을 다�
 cargo run -- plan -f <Vagrantfile> --arch arm64
 cargo run -- convert <폴더>            # 폴더의 Vagrantfile을 k8slabfile로 바꾼다
 cargo run -- convert --check <폴더>    # k8slabfile과 Vagrantfile이 같은 모델인지 비교한다
+tools/third-party-licenses.py          # 의존성을 바꾼 뒤 라이브러리 고지를 다시 만든다(cargo-about 필요)
 ```
 
 - CI에서는 VM을 띄울 수 없다. VM 동작을 바꾸면 실제 VM으로 확인한다. Windows와 macOS의 차이(호스트 전용 네트워크, 경로, 권한)가

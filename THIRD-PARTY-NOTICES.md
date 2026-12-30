@@ -1,6 +1,6 @@
 # Third-party notices
 
-k8slab is released under the MIT License (see [LICENSE](LICENSE)). This file lists the parts that come from another project.
+k8slab is released under the MIT License (see [LICENSE](LICENSE)). This file lists what comes from other projects.
 
 ## Vagrant
 
@@ -42,6 +42,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## Rust crates and the Rust standard library
+
+The k8slab executables contain Rust crates and parts of the Rust standard library. The copyright notices and license texts of the crates are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt). Those of the standard library are in `RUST-STD-COPYRIGHT.html` in each release archive.
 
 ## Trademarks
 

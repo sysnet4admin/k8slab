@@ -66,6 +66,8 @@ Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용�
 - `up`의 VirtualBox 동작은 셸 시제품 `tools/reference/k8s-lab.sh`를 따른다.
 - 의도적으로 다르게 한 것: CRLF 스크립트를 LF 1개로 바꾼다(베이그런트는 LF 2개로 바꿔 줄 끝 `\`가 끊긴다). 근거는 `docs/up.md`의
   "프로비저닝"에 있다.
+- 베이그런트의 문자열(게스트에서 실행하는 셸 명령, `ssh` 옵션, 출력 형식)을 더하거나 바꾸면 `THIRD-PARTY-NOTICES.md`의 표도 함께
+  수정한다. 이 파일은 저장소와 릴리스 압축 파일에 함께 들어간다. 그 문자열은 MIT 라이선스인 버전(v2.3.7이나 main)에 있는 것만 사용한다.
 - `status`와 `ssh -c`의 출력 형식은 자동화 스크립트가 그대로 읽으므로 바꾸지 않는다(`docs/commands.md`).
 - `upload`는 만들지 않는다. 추가 디스크와 프로비저닝의 reboot는 대상 Vagrantfile이 사용하지 않아 만들지 않았다.
 
@@ -77,6 +79,7 @@ Vagrantfile 해석은 저장소들이 k8slabfile로 옮겨 가는 동안 사용�
 | `src/lab/` | 실습 환경 모델(`mod.rs`), k8slabfile 읽기, 펼치기, 작성(`k8slabfile.rs`, `placeholder.rs`), Vagrantfile을 모델로 바꾸기(`from_vagrant.rs`)와 k8slabfile로 옮기기(`convert.rs`) |
 | `labs/default/` | 기본 실습 템플릿(`up default`, `init`). main의 것을 k8slab이 받아 사용하고 릴리스할 때의 것은 실행 파일에 넣는다(`src/default_lab.rs`) |
 | `labs/cks/`, `labs/ckad/`, `labs/cka/` | 시험용 실습 템플릿(`up cks`, `up ckad`, `up cka`, `init <이름>`). 받는 방법은 기본 실습과 같다. `labs/ckad/`와 `labs/cka/`에서 기본 실습과 이름이 같은 스크립트는 내용도 같게 둔다(`labs/cka/k8s_pkg_cfg.sh`만 다르다) |
+| `THIRD-PARTY-NOTICES.md` | 베이그런트에서 온 부분의 출처, 저작권 표시, 라이선스와 상표 안내. 릴리스 압축 파일에도 들어간다 |
 | `install.sh`, `install.ps1` | 설치 스크립트(macOS, Windows). Releases에서 받아 SHA-256을 확인하고 `~/.k8slab/bin`에 둔 뒤 PATH에 더한다 |
 | `tests/` | 해석기와 oracle 비교(`fixtures.rs`, 시험 자료 `fixtures/`), 변환 시험과 골든 파일(`convert.rs`, `golden/`), 실제 sshd 시험(`ssh.rs`) |
 | `docs/` | `up`과 나머지 명령의 설계 |

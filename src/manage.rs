@@ -1,4 +1,5 @@
 //! `status`, `halt`, `destroy`, `snapshot`. 설계와 근거는 `docs/commands.md`에 있다.
+//! `status`의 형식은 베이그런트에서 온 것이다. 저작권 표시와 라이선스(MIT)는 `THIRD-PARTY-NOTICES.md`에 있다.
 
 use crate::guest;
 use crate::lab::{Lab, Node};

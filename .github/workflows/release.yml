@@ -40,10 +40,10 @@ jobs:
             name="k8slab-$t"
             if [[ "$t" == *windows* ]]; then
               cp "target/$t/release/k8slab.exe" .
-              7z a "dist/$name.zip" k8slab.exe LICENSE README.md >/dev/null
+              7z a "dist/$name.zip" k8slab.exe LICENSE THIRD-PARTY-NOTICES.md README.md >/dev/null
             else
               cp "target/$t/release/k8slab" .
-              tar -czf "dist/$name.tar.gz" k8slab LICENSE README.md
+              tar -czf "dist/$name.tar.gz" k8slab LICENSE THIRD-PARTY-NOTICES.md README.md
             fi
           done
           ls -l dist

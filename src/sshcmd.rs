@@ -1,5 +1,6 @@
 //! `k8slab ssh`. 베이그런트처럼 시스템의 `ssh` 클라이언트를 실행한다(`docs/commands.md`의 정한 것 1, 2).
 //! 키는 k8slab이 1번 만들고(`~/.k8slab/ssh/id_ed25519`) 접속하기 전에 box의 비밀번호로 로그인해 VM에 넣는다.
+//! `ssh` 옵션은 베이그런트에서 온 것이다. 저작권 표시와 라이선스(MIT)는 `THIRD-PARTY-NOTICES.md`에 있다.
 
 use crate::boxes;
 use crate::guest::{self, Remote};

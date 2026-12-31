@@ -7,7 +7,7 @@ use crate::state::State;
 use crate::up::Env;
 use crate::vbox::{Output, Runner, Vbox};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -32,6 +32,8 @@ pub(crate) struct Fake {
     pub(crate) bridged: RefCell<String>,
     /// VM 이름 → NIC2가 연결된 호스트 전용 네트워크. showvminfo의 `hostonly-network2`로 나온다
     pub(crate) vm_nets: RefCell<HashMap<String, String>>,
+    /// NIC2를 연결한 VM의 이름(`modifyvm --nictype2`). NIC1은 모든 VM에 있다
+    pub(crate) nic2: RefCell<HashSet<String>>,
     /// "VM 이름 키" → 값(`getextradata`, `setextradata`)
     pub(crate) extradata: RefCell<HashMap<String, String>>,
     /// VirtualBox의 VM 폴더. 있으면 복제가 등록하지 않은 설정 파일을 만들고 `registervm`이 읽는다
@@ -53,6 +55,12 @@ pub(crate) struct Fake {
     pub(crate) fail_ipconfig: bool,
     /// 0보다 크면 showvminfo가 이만큼 "The object is not ready"로 실패한다(VM이 꺼지는 도중의 VirtualBox)
     pub(crate) not_ready: Rc<Cell<u32>>,
+    /// `snapshot take`가 앞에서부터 하나씩 이 오류로 실패한다. true면 VM이 꺼질 때까지 디스크 연결을 잃는다
+    pub(crate) take_errors: RefCell<Vec<(&'static str, bool)>>,
+    /// `list hdds`의 출력. 비어 있지 않으면 VM의 설정 파일이 `/vms/<VM 이름>/`에 있다고 답한다
+    pub(crate) hdds: RefCell<String>,
+    /// 디스크 연결을 잃은 VM의 이름
+    pub(crate) lost_disk: RefCell<HashSet<String>>,
 }
 
 impl Fake {
@@ -97,6 +105,9 @@ impl Fake {
     }
     pub(crate) fn set_state(&self, name: &str, state: &str) {
         self.vms.borrow_mut().get_mut(name).unwrap().state = state.into();
+        if !matches!(state, "running" | "paused") {
+            self.lost_disk.borrow_mut().remove(name);
+        }
     }
 }
 
@@ -167,13 +178,14 @@ impl Runner for &Fake {
         let a: Vec<&str> = args.iter().map(String::as_str).collect();
         Ok(match a.as_slice() {
             ["--version"] => ok("7.2.8r170730\n"),
-            ["list", "runningvms"] => ok(&self
+            ["list", which @ ("vms" | "runningvms")] => ok(&self
                 .vms
                 .borrow()
                 .iter()
-                .filter(|(_, v)| v.state == "running")
+                .filter(|(_, v)| *which == "vms" || v.state == "running")
                 .map(|(n, v)| format!("\"{n}\" {{{}}}\n", v.uuid))
                 .collect::<String>()),
+            ["list", "hdds"] => ok(&self.hdds.borrow()),
             ["list", "hostonlynets"] => ok(&self.hostonlynets.borrow()),
             ["list", "hostonlyifs"] => ok(&self.hostonlyifs.borrow()),
             ["list", "bridgedifs"] => ok(&self.bridged.borrow()),
@@ -200,6 +212,16 @@ impl Runner for &Fake {
                     for (k, (_, r)) in v.rules.iter().enumerate() {
                         s += &format!("Forwarding({k})=\"{r}\"\n");
                     }
+                    if !self.lost_disk.borrow().contains(&n) {
+                        s += "\"SATA Controller-ImageUUID-0-0\"=\"disk\"\n";
+                    }
+                    if !self.hdds.borrow().is_empty() {
+                        s += &format!("CfgFile=\"/vms/{n}/{n}.vbox\"\n");
+                    }
+                    s += "nic1=\"nat\"\nnictype1=\"82540EM\"\n";
+                    if self.nic2.borrow().contains(&n) {
+                        s += "nictype2=\"82540EM\"\n";
+                    }
                     if let Some(net) = self.vm_nets.borrow().get(&n) {
                         s += &format!("nic2=\"hostonlynetwork\"\nhostonly-network2=\"{net}\"\n");
                     }
@@ -222,6 +244,7 @@ impl Runner for &Fake {
                 ok("")
             }
             ["setextradata", id, key, value] => {
+                let id = self.name_of(id).unwrap_or(id.to_string());
                 self.extradata
                     .borrow_mut()
                     .insert(format!("{id} {key}"), value.to_string());
@@ -246,6 +269,22 @@ impl Runner for &Fake {
                         })
                         .collect::<String>())
                 }
+            }
+            ["snapshot", id, "take" | "delete", ..]
+                if self
+                    .name_of(id)
+                    .is_some_and(|n| self.lost_disk.borrow().contains(&n)) =>
+            {
+                panic!("디스크 연결을 잃은 VM의 스냅샷을 만들거나 지우면 그 상태가 굳어집니다: {args:?}")
+            }
+            ["snapshot", id, "take", _] if !self.take_errors.borrow().is_empty() => {
+                let (error, lost) = self.take_errors.borrow_mut().remove(0);
+                if lost {
+                    self.lost_disk
+                        .borrow_mut()
+                        .insert(self.name_of(id).unwrap());
+                }
+                fail(error)
             }
             ["snapshot", id, "take", snap] => {
                 let n = self.name_of(id).unwrap_or(id.to_string());
@@ -392,6 +431,10 @@ impl Runner for &Fake {
                 self.add_vm(name, "poweroff", &[("ssh", "ssh,tcp,,2222,,22")]);
                 ok("")
             }
+            ["modifyvm", id, rest @ ..] if rest.contains(&"--nictype2") => {
+                self.nic2.borrow_mut().insert(self.name_of(id).unwrap());
+                ok("")
+            }
             ["modifyvm", id, "--natpf1", "delete", rule] => {
                 let n = self.name_of(id).unwrap();
                 self.vms
@@ -417,6 +460,11 @@ impl Runner for &Fake {
             }
             ["startvm", id, ..] => {
                 let n = self.name_of(id).unwrap();
+                // VM에 없는 NIC의 설정이 있으면 VirtualBox가 그 장치를 만들려다 실패한다
+                let nic2 = format!("{n} VBoxInternal/Devices/e1000/1/Config/LinkUpDelay");
+                if self.extradata.borrow().contains_key(&nic2) && !self.nic2.borrow().contains(&n) {
+                    return Ok(fail("VBoxManage: error: The VM session was aborted"));
+                }
                 self.set_state(&n, "running");
                 ok("VM \"x\" has been successfully started.\n")
             }

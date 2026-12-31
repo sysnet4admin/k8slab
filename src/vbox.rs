@@ -360,6 +360,10 @@ pub struct VmInfo {
     pub cpus: Option<u32>,
     /// NIC가 연결된 macOS 호스트 전용 네트워크 이름(`hostonly-network<N>`)
     pub host_only_nets: Vec<String>,
+    /// 종류가 e1000인 NIC의 장치 번호. NIC1이 0이다
+    pub e1000: Vec<u32>,
+    /// 연결된 디스크의 UUID. 실행 중에 스냅샷을 만들다 실패하면 VirtualBox가 연결을 잃어 비어 있다([`crate::manage::snapshot_save`])
+    pub disks: Vec<String>,
 }
 
 /// VM의 CPU 핫플러그가 켜져 있는지. `showvminfo`에는 나오지 않아 설정 파일(`<CPU count="2" hotplug="true">`)에서 읽는다.
@@ -443,6 +447,11 @@ impl<R: Runner> Vbox<R> {
     /// (주, 부) 버전
     pub fn version(&self) -> Result<(u32, u32), String> {
         parse_version(&self.must(&["--version"])?)
+    }
+
+    /// 등록된 VM 모두의 (이름, UUID)
+    pub fn vms(&self) -> Result<Vec<(String, String)>, String> {
+        Ok(parse_vm_list(&self.must(&["list", "vms"])?))
     }
 
     pub fn running_vms(&self) -> Result<Vec<(String, String)>, String> {
@@ -748,6 +757,7 @@ impl<R: Runner> Vbox<R> {
         self.must(&["discardstate", vm]).map(|_| ())
     }
 
+    /// 스냅샷을 만든다. 실행 중인 VM은 실패해도 다시 하지 않는다([`crate::manage::snapshot_save`])
     pub fn take_snapshot(&self, vm: &str, snapshot: &str) -> Result<(), String> {
         self.must(&["snapshot", vm, "take", snapshot]).map(|_| ())
     }
@@ -804,6 +814,31 @@ impl<R: Runner> Vbox<R> {
         }
     }
 
+    /// 저장된 상태에서 켠다(실행 중에 만든 스냅샷을 되돌린 VM, 상태를 저장해 둔 VM).
+    ///
+    /// VirtualBox는 저장된 상태를 읽으면 네트워크 카드의 링크를 5초 동안 내렸다가 올린다(`DevE1000.cpp`의 `e1kR3LoadDone`). 컴퓨터를
+    /// 다른 네트워크로 옮겼을 때 게스트가 주소를 다시 받게 하려는 것이다. 그런데 저장할 때 보내던 것이 있으면 게스트의 드라이버가 그사이
+    /// 카드를 재설정하다가 보내기를 끈 채로 남을 때가 있다(커널에 `Detected Tx Unit Hang`). 그 카드는 받기만 되고 저절로 풀리지 않는다.
+    /// 실습 VM은 NAT와 고정 IP라 링크를 내릴 필요가 없으므로 그 시간을 0으로 해서 내리지 않게 한다. VirtualBox가 VM을 켤 때만 읽는
+    /// 값이라 켠 뒤에 지운다. 값을 넣지 못해도 켜기는 한다. VM에 없는 NIC의 값을 넣으면 VirtualBox가 그 장치를 만들려다 실패해 VM이
+    /// 켜지지 않으므로 있는 NIC에만 넣는다
+    pub fn start_saved(&self, info: &VmInfo) -> Result<(), String> {
+        let vm = &info.uuid;
+        let keys: Vec<String> = info
+            .e1000
+            .iter()
+            .map(|n| format!("VBoxInternal/Devices/e1000/{n}/Config/LinkUpDelay"))
+            .collect();
+        for key in &keys {
+            let _ = self.set_extradata(vm, key, "0");
+        }
+        let started = self.start(vm);
+        for key in &keys {
+            let _ = self.clear_extradata(vm, key);
+        }
+        started
+    }
+
     /// 실행 중인 VM에 CPU를 꽂는다(CPU 핫플러그가 켜져 있어야 한다). 꽂은 것은 설정 파일에도 남는다
     pub fn plug_cpu(&self, vm: &str, cpu: u32) -> Result<(), String> {
         self.must(&["controlvm", vm, "plugcpu", &cpu.to_string()])
@@ -816,13 +851,35 @@ impl<R: Runner> Vbox<R> {
 
     /// VM과 디스크를 지운다(`destroy`, 만드는 도중 실패했을 때). 로그만 남은 VM 폴더도 지운다([`remove_leftover_logs`])
     pub fn delete(&self, vm: &str) -> Result<(), String> {
-        let dir = self.info(vm).ok().flatten().and_then(|i| i.dir);
+        let info = self.info(vm).ok().flatten();
+        let dir = info.as_ref().and_then(|i| i.dir.as_deref());
+        if let (Some(i), Some(d)) = (&info, dir) {
+            // 실패는 넘긴다. 다른 스냅샷의 디스크도 후보에 들어가는데 연결된 디스크는 VirtualBox가 거절하므로 그대로 있다
+            for uuid in lost_disks(&self.disks().unwrap_or_default(), d, &i.disks) {
+                let _ = self.run(&["closemedium", "disk", uuid, "--delete"]);
+            }
+        }
         self.must(&["unregistervm", vm, "--delete"])?;
         if let Some(d) = dir {
-            remove_leftover_logs(&d);
+            remove_leftover_logs(d);
         }
         Ok(())
     }
+}
+
+/// VM 폴더의 `Snapshots`에 있는 디스크 중 연결이 끊겼을 수 있는 것: 지금 VM에 연결되지 않았고 다른 디스크의 부모도 아니다.
+///
+/// 실행 중 저장이 실패한 VM을 끄지 않고 다시 저장하면(0.3.6까지의 k8slab, VirtualBox 관리자) 어디에도 연결되지 않은 디스크가 남는다.
+/// 그 디스크가 있으면 `unregistervm --delete`가 부모 디스크를 지우지 못해 도중에 실패한다. VM은 목록에서만 빠지고 파일이 남아 같은
+/// 이름으로 다시 만들 수도 없다
+fn lost_disks<'a>(disks: &'a [Disk], dir: &Path, attached: &[String]) -> Vec<&'a str> {
+    let folder = dir.join("Snapshots");
+    disks
+        .iter()
+        .filter(|d| d.location.parent() == Some(&folder) && !attached.contains(&d.uuid))
+        .filter(|d| !disks.iter().any(|x| x.parent.as_ref() == Some(&d.uuid)))
+        .map(|d| d.uuid.as_str())
+        .collect()
 }
 
 /// `unregistervm --delete`가 남긴 VM 폴더를 지운다. Windows에서는 전원을 끊은 직후 VM 프로세스가 끝나면서
@@ -975,6 +1032,8 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
             cfg: None,
             cpus: None,
             host_only_nets: Vec::new(),
+            e1000: Vec::new(),
+            disks: Vec::new(),
         });
     }
     let state = match get("VMState")?.as_str() {
@@ -1011,6 +1070,18 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
         .map(|(_, v)| v.clone())
         .collect();
     host_only_nets.sort();
+    // 연결하지 않은 NIC(`nic2="none"`)에는 `nictype2`가 없다
+    let mut e1000: Vec<u32> = m
+        .iter()
+        .filter(|(_, v)| matches!(v.as_str(), "82540EM" | "82543GC" | "82545EM"))
+        .filter_map(|(k, _)| {
+            k.strip_prefix("nictype")?
+                .parse::<u32>()
+                .ok()?
+                .checked_sub(1)
+        })
+        .collect();
+    e1000.sort();
     Ok(VmInfo {
         name: get("name")?,
         uuid: get("UUID")?,
@@ -1020,6 +1091,12 @@ fn parse_vm_info(s: &str) -> Result<VmInfo, String> {
         cfg,
         cpus: m.get("cpus").and_then(|c| c.parse().ok()),
         host_only_nets,
+        e1000,
+        disks: m
+            .iter()
+            .filter(|(k, _)| k.contains("-ImageUUID-"))
+            .map(|(_, v)| v.clone())
+            .collect(),
     })
 }
 
@@ -1138,6 +1215,28 @@ mod tests {
             start.elapsed()
         );
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn finds_disks_that_nothing_uses() {
+        let disk = |uuid: &str, parent: &str, folder: &str| {
+            format!(
+                "UUID:           {uuid}\nParent UUID:    {parent}\nState:          created\nType:           normal (differencing)\nLocation:       /vms/{folder}/{{{uuid}}}.vmdk\n\n"
+            )
+        };
+        // g1은 스냅샷의 디스크, lost는 실행 중 저장이 실패한 뒤 연결이 끊긴 디스크다
+        let out = disk("base", "base", "base")
+            + &disk("g1", "base", "cp/Snapshots")
+            + &disk("lost", "g1", "cp/Snapshots")
+            + &disk("w1", "base", "w1/Snapshots")
+            + &disk("mine", "base", "cp");
+        let disks = parse_disks(&out);
+        let cp = Path::new("/vms/cp");
+        assert_eq!(lost_disks(&disks, cp, &[]), ["lost"]);
+        // 지금 VM에 연결된 디스크, 다른 VM의 디스크, 사용자가 VM 폴더에 둔 디스크는 건드리지 않는다
+        assert!(lost_disks(&disks, cp, &["lost".into()]).is_empty());
+        assert!(lost_disks(&disks, Path::new("/vms/w1"), &["w1".into()]).is_empty());
+        assert!(lost_disks(&disks, Path::new("/vms/none"), &[]).is_empty());
     }
 
     #[test]
@@ -1262,6 +1361,24 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(i.host_only_nets, ["vagrantnet-vbox1"]);
+        assert!(i.e1000.is_empty());
+        // 연결하지 않은 NIC에는 종류가 없다. 다른 종류의 NIC는 넣지 않는다
+        let nics = |types: &str| parse_vm_info(&format!("{s}{types}")).unwrap().e1000;
+        assert_eq!(
+            nics("nic1=\"nat\"\nnictype1=\"82540EM\"\nnic2=\"none\"\n"),
+            [0]
+        );
+        assert_eq!(nics("nictype2=\"82540EM\"\nnictype1=\"82540EM\"\n"), [0, 1]);
+        assert_eq!(nics("nictype1=\"virtio\"\nnictype2=\"82545EM\"\n"), [1]);
+        // 연결을 잃으면 "none"만 나온다
+        let disk = |lines: &str| parse_vm_info(&format!("{s}{lines}")).unwrap().disks;
+        assert_eq!(
+            disk("\"SATA Controller-0-0\"=\"/vms/x.vmdk\"\n\"SATA Controller-ImageUUID-0-0\"=\"u\"\n"),
+            ["u"]
+        );
+        assert!(
+            disk("\"SATA Controller-0-0\"=\"none\"\n\"SATA Controller-1-0\"=\"none\"\n").is_empty()
+        );
         let i = parse_vm_info(&format!(
             "{s}cpus=2\nCfgFile=\"/vms/cp-k8s(x)/cp-k8s(x).vbox\"\n"
         ))

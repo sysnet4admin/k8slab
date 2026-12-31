@@ -83,6 +83,10 @@ w1-k8s-1.35.0             not created (virtualbox)
   남길 수 있다. 폴더가 남으면 같은 이름의 VM을 다시 만들 때 VirtualBox가 VM 폴더 이름을 바꾸지 못한다. 그래서 지우기 전에
   `CfgFile`로 VM 폴더를 알아 두고, 지운 뒤 그 폴더에 `Logs` 폴더만 남아 있으면 5초까지 다시 해 보며 지운다. 다른 파일이 있으면
   건드리지 않는다. 베이그런트에는 없는 처리다(베이그런트는 같은 순서로 지워도 이 파일을 남기지 않았다).
+- 지우기 전에 VM 폴더의 `Snapshots`에서 어디에도 연결되지 않은 디스크를 먼저 지운다(`closemedium --delete`, 0.3.7). 실행 중 저장이 실패한 VM을
+  끄지 않고 다시 저장하면 이런 디스크가 생긴다(아래 "snapshot"). 남아 있으면 VirtualBox가 그 부모 디스크를 지우지 못해 `--delete`가
+  `VBOX_E_OBJECT_IN_USE`로 끝난다. VM은 목록에서만 빠지고 파일이 남아 다음 `up`도 `already exists`로 실패한다. 스냅샷에 연결된 디스크도 후보에
+  들어가지만 VirtualBox가 거절하므로 그대로 남는다.
 - 기본 VM(`/k8slab-base`)과 box, 호스트 전용 네트워크는 지우지 않는다(아래 "정한 것" 3).
 
 ## ssh (`plugins/commands/ssh/command.rb`, `lib/vagrant/action/builtin/ssh_run.rb`, `lib/vagrant/util/ssh.rb`)
@@ -104,9 +108,24 @@ w1-k8s-1.35.0             not created (virtualbox)
 ## snapshot (`plugins/commands/snapshot/command/{save,restore,list}.rb`, `driver/version_5_0.rb`)
 
 - `snapshot save [VM] <이름> [-f]`: VM이 없으면 알리고 넘어간다. 같은 이름이 있으면 `-f`일 때 지우고 다시 만들고 아니면 멈춘다.
-  `snapshot <UUID> take <이름>`(실행 중이면 메모리 상태도 들어간다).
+  `snapshot <UUID> take <이름>`(실행 중이면 메모리 상태도 들어간다). 저장할 수 없는 VM이 있으면 다른 VM의 스냅샷을 만들거나 지우기 전에 멈춘다.
+  - 실행 중인 VM은 드물게 저장에 실패한다(`VERR_VD_VMDK_INVALID_HEADER`). VirtualBox는 VM을 멈추기 전에 새 디스크부터 만드는데
+    (`SnapshotImpl.cpp`), 이때 VM이 사용 중인 디스크 파일을 다른 프로세스가 열어 블록 표와 그 사본이 같은지 검사한다(`VMDK.cpp`). VM은 둘을 차례로
+    기록하므로 그 사이에 열면 깨진 파일로 본다. 그래서 저장하기 직전에 게스트에서 `sync`를 실행해 겹칠 가능성을 줄인다(0.3.7).
+    워커가 이미지를 받는 동안 디스크에 새 블록을 기록하는 횟수가 초당 26회에서 `sync` 직후 10회로 줄었다. 없어지지는 않는다.
+  - 실패하면 다시 하지 않는다. VirtualBox는 새 디스크를 만들지 못하면 그 VM의 디스크 연결이 없는 것으로 안다. 연결 목록을 비우고 시작하는데
+    (`Machine::i_createImplicitDiffs`), 되돌릴 때는 새로 만든 디스크가 없으면 바로 끝난다(`i_deleteImplicitDiffs`). 7.2.24에도 같은 코드가 있다.
+    - VM은 그대로 실행된다. VM을 종료하면 연결이 돌아오고 실패한 뒤에 기록한 내용도 남는다.
+    - 종료하기 전에 다시 저장하면 성공했다고 나오지만 디스크가 없는 스냅샷이 된다(되돌리면 `VERR_SSM_LOAD_CONFIG_MISMATCH`). 이때부터는 VM을
+      종료해도 연결이 돌아오지 않는다. `savestate`도 같다.
+    - 그래서 k8slab은 종료한 뒤에 저장하라고 알린다. 실행 중인데 디스크 연결이 없는 VM은 저장하지 않는다.
+    - 꺼진 VM에 디스크가 없으면(0.3.6까지의 버전이나 VirtualBox 관리자에서 다시 저장한 VM) `up`과 `snapshot save`가 바로 멈춘다. 이전
+      스냅샷으로 되돌리거나 실습을 새로 만들라고 알린다. 이전 스냅샷에는 디스크가 있으므로 되돌리면 다시 사용할 수 있다.
+  - VM을 먼저 멈추고(`controlvm pause`) 저장하면 실패하지 않지만 사용하지 않는다. VirtualBox는 저장하려고 스스로 멈춘 VM을 다시 실행할 때만 USB 장치를
+    다시 연결한다(`DrvVUSBRootHub.cpp`의 `vusbRhResume`). 밖에서 멈추고 `resume`하면 연결되지 않은 상태로 남아 다음 저장에서 VM 프로세스가 비정상
+    종료된다(7.2.8, arm64에서 VM 3대 모두).
 - `snapshot restore [VM] <이름> [--no-provision] [--no-start]`: 그 이름이 없으면 멈춘다. `halt -f`와 같이 종료하고(저장 상태를 버리고
-  gurumeditation도 전원을 끊는다) `snapshot <UUID> restore <이름>`. `--no-start`가 아니면 모든 VM을 되돌린 뒤 `up` 1번으로 시작한다(베이그런트는 VM마다 되돌리고 시작한다). 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인(`docs/up.md`)을 노드마다 묻기 때문이다. 실행 중에 만든 스냅샷은 저장됨 상태로 돌아오므로 다시 시작만 한다.
+  gurumeditation도 전원을 끊는다) `snapshot <UUID> restore <이름>`. `--no-start`가 아니면 모든 VM을 되돌린 뒤 `up` 1번으로 시작한다(베이그런트는 VM마다 되돌리고 시작한다). 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인(`docs/up.md`)을 노드마다 묻기 때문이다. 실행 중에 만든 스냅샷은 저장됨 상태로 돌아오므로 다시 시작만 한다(`docs/up.md`의 "저장된 상태에서 시작하기").
   프로비저닝은 `up`처럼 아직 하지 않은 노드만 한다(상태 파일은 스냅샷에 포함되지 않는다. 베이그런트의 sentinel도 같다).
 - `snapshot list [VM]`: VM마다 `==> <노드>:` 다음 줄부터 스냅샷 이름(이름순). 없으면 `No snapshots have been taken yet!`과 같은 뜻의
   한국어 문구.

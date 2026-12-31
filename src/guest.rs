@@ -269,6 +269,11 @@ pub fn power_off(r: &mut dyn Remote) {
     let _ = execute(r, true, &command, &mut |_, _| {});
 }
 
+/// 아직 디스크에 기록하지 않은 내용을 모두 기록하게 한다. 실패해도 넘어간다
+pub fn flush_disk(r: &mut dyn Remote) {
+    let _ = execute(r, false, "timeout 30 sync", &mut |_, _| {});
+}
+
 /// 스크립트의 CRLF를 LF로 바꾼다. 파일 끝의 CR도 LF로 바꾼다.
 ///
 /// 베이그런트(`gsub(/\r\n?$/, "\n")`)는 다음 줄이 이어지는 CRLF를 LF 2개로 바꾼다. 그러면 줄 끝 `\`로 이어지는 명령이

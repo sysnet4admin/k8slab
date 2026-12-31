@@ -278,7 +278,11 @@ fn split_args(args: &[String]) -> Result<(Vec<String>, String), String> {
 }
 
 /// `snapshot save`(`plugins/commands/snapshot/command/save.rb`). 같은 이름이 있으면 `force`일 때 지우고 다시 만들고
-/// 아니면 멈춘다
+/// 아니면 멈춘다.
+///
+/// VirtualBox는 실행 중인 VM의 스냅샷을 만들 때 VM을 멈추기 전에 새 디스크부터 만든다. 그때 VM이 사용 중인 디스크 파일을 열어 검사하므로
+/// VM이 기록하는 순간과 겹치면 드물게 실패한다(`VERR_VD_VMDK_INVALID_HEADER`). 그래서 실행 중인 VM은 저장하기 직전에 기록할 것을 먼저 모두
+/// 기록하게 해서 겹칠 확률을 줄인다. 그래도 실패하면 다시 하지 않는다([`needs_halt`])
 pub fn snapshot_save<R: Runner>(
     env: &Env<R>,
     dir: &Path,
@@ -288,25 +292,66 @@ pub fn snapshot_save<R: Runner>(
 ) -> Result<(), String> {
     let (names, snap) = split_args(args)?;
     let state = State::load(dir)?;
+    // 저장할 수 없는 VM이 있으면 다른 VM의 스냅샷을 만들거나 지우기 전에 멈춘다
+    let mut vms = Vec::new();
     for node in up::select(lab, &names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
             println!("==> {}: VM not found (not created), skipping", node.name);
             continue;
         };
-        if env.vbox.has_snapshot(&info.uuid, &snap)? {
-            if !force {
-                return Err(format!(
-                    "{}: Snapshot {snap} already exists. Add `--force` to replace it.",
-                    node.name
-                ));
-            }
+        up::check_disk(node, &info)?;
+        if matches!(info.state, VmState::Running | VmState::Paused) && info.disks.is_empty() {
+            return Err(needs_halt(
+                node,
+                &snap,
+                "An earlier snapshot of this VM failed, and VirtualBox cannot save it until it is halted.",
+            ));
+        }
+        let exists = env.vbox.has_snapshot(&info.uuid, &snap)?;
+        if exists && !force {
+            return Err(format!(
+                "{}: Snapshot {snap} already exists. Add `--force` to replace it.",
+                node.name
+            ));
+        }
+        vms.push((node, info, exists));
+    }
+    for (node, info, exists) in vms {
+        if exists {
             println!("==> {}: Deleting snapshot {snap}", node.name);
             env.vbox.delete_snapshot(&info.uuid, &snap)?;
         }
         println!("==> {}: Saving snapshot {snap}", node.name);
-        env.vbox.take_snapshot(&info.uuid, &snap)?;
+        if info.state == VmState::Running {
+            if let Some(Ok(mut r)) = up::ssh_port_of(&info).map(|p| (env.connect)(p)) {
+                guest::flush_disk(&mut *r);
+            }
+        }
+        if let Err(e) = env.vbox.take_snapshot(&info.uuid, &snap) {
+            let lost = matches!(env.vbox.info(&info.uuid), Ok(Some(i)) if i.disks.is_empty());
+            return Err(match lost {
+                true => {
+                    let why = "The VM still runs and its data is intact, but VirtualBox cannot save it again until it is halted.";
+                    format!("{e}\n{}", needs_halt(node, &snap, why))
+                }
+                false => e,
+            });
+        }
     }
     Ok(())
+}
+
+/// 실행 중에 저장하다 실패한 VM을 어떻게 저장할지 알린다.
+///
+/// VirtualBox(7.2.24까지 확인)는 새 디스크를 만들지 못하면 그 VM의 디스크 연결을 잃는다. 연결 목록을 비운 뒤에 새 디스크를 만들고
+/// (`Machine::i_createImplicitDiffs`), 되돌릴 때는 새로 만든 디스크가 없으면 바로 끝난다(`i_deleteImplicitDiffs`). VM은 그대로 돌고
+/// 전원을 끄면 연결이 돌아온다. 끄기 전에 다시 저장하면 성공했다고 나오지만 디스크가 없어 되돌릴 수 없는 스냅샷이 되고, 연결을 잃은 상태가
+/// 굳어진다
+fn needs_halt(node: &Node, snap: &str, why: &str) -> String {
+    let n = &node.name;
+    format!(
+        "{n}: {why} Run `k8slab halt {n}`, then `k8slab snapshot save {n} {snap}` and `k8slab up {n}`."
+    )
 }
 
 /// `snapshot restore`(`action_snapshot_restore`). 전원을 끊고 복원한 뒤 `start`이면 `up`과 같이 시작한다. 실행 중에 만든
@@ -634,6 +679,63 @@ mod tests {
     }
 
     #[test]
+    fn failed_live_snapshot_waits_for_a_halt() {
+        let (fake, roots, dir, lab) = running("snaplost");
+        let guest = GuestLog::default();
+        let (e, _) = env_with(&fake, roots, &[], true, &guest);
+        let save = |args: &[&str], force| {
+            let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            snapshot_save(&e, &dir, &lab, &a, force)
+        };
+        let count = |s: &str| fake.log.borrow().iter().filter(|l| l.contains(s)).count();
+        // 실행 중인 VM은 저장하기 전에 기록할 것을 먼저 기록하게 한다
+        save(&["good"], false).unwrap();
+        assert_eq!(guest.count("sync"), 3);
+        // 실패하면 다시 하지 않고 끈 뒤에 저장하라고 안내한다
+        let busy =
+            "VBoxManage: error: VMDK: inconsistency between grain table and backup grain table in \
+                    '/vms/w1/x.vmdk' (VERR_VD_VMDK_INVALID_HEADER)";
+        *fake.take_errors.borrow_mut() = vec![(busy, true)];
+        fake.log.borrow_mut().clear();
+        let err = save(&["w1-k8s", "s"], false).unwrap_err();
+        assert!(err.contains("VERR_VD_VMDK_INVALID_HEADER"), "{err}");
+        assert!(
+            err.contains(
+                "Run `k8slab halt w1-k8s`, then `k8slab snapshot save w1-k8s s` and `k8slab up w1-k8s`."
+            ),
+            "{err}"
+        );
+        assert_eq!(count(" take "), 1);
+        // 끄기 전에는 앞 노드의 스냅샷도 지우거나 만들지 않는다
+        fake.log.borrow_mut().clear();
+        let err = save(&["good"], true).unwrap_err();
+        assert!(err.starts_with("w1-k8s: An earlier snapshot"), "{err}");
+        assert_eq!((count(" take "), count(" delete ")), (0, 0));
+        // 끄면 연결이 돌아온다. 꺼진 VM은 기록할 것이 없다
+        halt(&e, &dir, &lab, &["w1-k8s".into()], true).unwrap();
+        guest.clear();
+        save(&["w1-k8s", "s"], false).unwrap();
+        assert_eq!(guest.count("sync"), 0);
+        // 디스크 연결이 그대로인 실패에는 안내를 붙이지 않는다
+        *fake.take_errors.borrow_mut() = vec![("VBoxManage: error: VERR_DISK_FULL", false)];
+        let err = save(&["cp-k8s", "t"], false).unwrap_err();
+        assert!(
+            err.contains("VERR_DISK_FULL") && !err.contains("k8slab halt"),
+            "{err}"
+        );
+        // 끄지 않고 다시 저장한 VM은 꺼도 연결이 돌아오지 않는다. 저장하지도 시작하지도 않고 바로 알린다
+        fake.lost_disk.borrow_mut().insert("w1-k8s(lab)".into());
+        fake.log.borrow_mut().clear();
+        let err = save(&["w1-k8s", "u"], false).unwrap_err();
+        assert!(err.starts_with("w1-k8s: This VM has no disk"), "{err}");
+        assert_eq!(
+            up::up(&e, &dir, &lab, &Options::default()).unwrap_err(),
+            err
+        );
+        assert_eq!((count(" take "), count("startvm")), (0, 0));
+    }
+
+    #[test]
     fn snapshot_save_list_restore_like_vagrant() {
         let (fake, roots, dir, lab) = running("snap");
         let (e, waited) = env(&fake, roots, &[], true);
@@ -786,6 +888,33 @@ mod tests {
                 .filter(|x| x.ends_with(" poweroff"))
                 .count(),
             3
+        );
+    }
+
+    // 연결이 끊긴 디스크가 남아 있으면 VirtualBox가 그 부모 디스크를 지우지 못해 VM을 지우다 실패한다
+    #[test]
+    fn destroy_first_removes_disks_that_nothing_uses() {
+        let (fake, roots, dir, lab) = running("destroy-lost");
+        let disk = |uuid: &str, parent: &str| {
+            format!("UUID: {uuid}\nParent UUID: {parent}\nState: created\nLocation: /vms/cp-k8s(lab)/Snapshots/{uuid}.vmdk\n\n")
+        };
+        // 시험 서버의 VM에 연결된 디스크는 이름이 "disk"다
+        *fake.hdds.borrow_mut() = disk("g1", "base") + &disk("lost", "g1") + &disk("disk", "g1");
+        let (e, _) = env(&fake, roots, &[], true);
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        let log = fake.log.borrow();
+        let pos = |s: &str| {
+            log.iter()
+                .position(|x| x == s)
+                .unwrap_or_else(|| panic!("{s}: {log:?}"))
+        };
+        assert!(
+            pos("closemedium disk lost --delete") < pos("unregistervm uuid-cp-k8s(lab) --delete"),
+            "{log:?}"
+        );
+        assert_eq!(
+            log.iter().filter(|x| x.starts_with("closemedium")).count(),
+            1
         );
     }
 

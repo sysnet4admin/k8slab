@@ -444,18 +444,19 @@ pub fn check_latest(dir: &Path, url: &str, update: bool, ask: AskOnce) -> Result
 }
 
 /// 이 폴더의 것과 다르거나 이 폴더에 없는 템플릿 파일. k8slabfile은 글자가 아니라 값을 비교한다. 사용자가 주석을 달거나 칸을 맞춘
-/// 것만으로 바꾸지 않기 위해서다
+/// 것만으로 바꾸지 않기 위해서다. 줄바꿈이 CRLF인 것도 같은 파일로 본다. Windows에서는 저장하기만 해도 CRLF가 될 수 있고, 여러 줄
+/// 문자열(`note`)에는 `\r`이 남아 값까지 다르게 나온다. 스크립트의 CRLF는 VM에 올릴 때 LF로 바꾼다
 fn changed_files<'a>(dir: &Path, files: &'a [(String, String)]) -> Vec<&'a (String, String)> {
     let values = |s: &str| s.parse::<toml::Table>().ok();
+    let read =
+        |name: &str| std::fs::read_to_string(dir.join(name)).map(|s| s.replace("\r\n", "\n"));
     files
         .iter()
-        .filter(
-            |(name, text)| match std::fs::read_to_string(dir.join(name)) {
-                Ok(here) if name == CONFIG => values(&here) != values(text),
-                Ok(here) => here != *text,
-                Err(_) => true,
-            },
-        )
+        .filter(|(name, text)| match read(name) {
+            Ok(here) if name == CONFIG => values(&here) != values(text),
+            Ok(here) => here != *text,
+            Err(_) => true,
+        })
         .collect()
 }
 
@@ -994,6 +995,38 @@ provision = [{ script = "a.sh" }, { copy = "b.yaml", to = "/tmp/b.yaml" }, { scr
         std::fs::write(d.join(CONFIG), mine.replace("4096", "8192")).unwrap();
         assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
         assert_eq!(read(), set_var(&small("9.9", 3), "N", "10"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn update_ignores_crlf_line_endings() {
+        // 값과 내용은 같고 줄바꿈만 CRLF인 파일(Windows의 편집기나 PowerShell로 저장한 것)은 바꾸지 않는다. 여러 줄 문자열에는
+        // `\r`이 남아 값까지 달라 보인다
+        let d = tmp("crlf");
+        let config = small("9.9", 3).replace(
+            "name = \"cp\"\n",
+            "name = \"cp\"\nnote = \"\"\"\nfirst line\nsecond line\n\"\"\"\n",
+        );
+        assert!(config.contains("second line"), "{config}");
+        let url = server(&[
+            (CONFIG, &config),
+            ("a.sh", "echo new\n"),
+            ("b.yaml", "b: 1"),
+        ]);
+        std::fs::write(d.join("b.yaml"), "b: 1").unwrap();
+        let mine = format!("# 내 메모\n{config}").replace('\n', "\r\n");
+        std::fs::write(d.join(CONFIG), &mine).unwrap();
+        std::fs::write(d.join("a.sh"), "echo new\r\n").unwrap();
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(false));
+        assert_eq!(
+            (read(CONFIG), read("a.sh")),
+            (mine.clone(), "echo new\r\n".into())
+        );
+        // 내용까지 다르면 전처럼 그 파일만 바꾼다
+        std::fs::write(d.join("a.sh"), "echo mine\r\n").unwrap();
+        assert_eq!(check_latest(&d, &url, true, &never), Ok(true));
+        assert_eq!((read(CONFIG), read("a.sh")), (mine, "echo new\n".into()));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

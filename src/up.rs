@@ -347,10 +347,26 @@ fn widen_host_only_net<R: Runner>(
 /// VirtualBox 관리자 창의 VM 목록에서 숨기는 값(VM의 extradata). VBoxManage와 VirtualBox의 동작에는 영향이 없다
 const HIDE_FROM_MANAGER: &str = "GUI/HideFromManager";
 
-/// box를 1번 가져와 스냅숏 `base`를 둔 기본 VM. 기본 VM은 부팅하거나 지우지 않는다
+/// 기본 VM의 이름은 모두 이렇게 끝난다
+const BASE_SUFFIX: &str = "-base(k8slab)";
+
+/// 기본 VM은 실습 VM의 원본일 뿐 직접 다룰 VM이 아니므로 관리자 창의 목록에서 숨긴다. 노드를 새로 만들 때만 숨기면 이전 버전으로 만든
+/// 실습을 계속 사용하는 동안에는 그대로 보이므로 `up`할 때마다 본다. 값이 이미 있으면(사용자가 다시 보이게 한 경우 등) 그대로 둔다. 화면
+/// 표시일 뿐이라 실패해도 계속한다
+fn hide_bases<R: Runner>(env: &Env<R>) {
+    for (name, _) in env.vbox.vms().unwrap_or_default() {
+        if name.ends_with(BASE_SUFFIX)
+            && matches!(env.vbox.extradata(&name, HIDE_FROM_MANAGER), Ok(None))
+        {
+            let _ = env.vbox.set_extradata(&name, HIDE_FROM_MANAGER, "true");
+        }
+    }
+}
+
+/// box를 1번 가져와 스냅샷 `base`를 둔 기본 VM. 기본 VM은 부팅하거나 지우지 않는다
 fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String, String> {
     let short = lab.box_name.rsplit('/').next().unwrap_or(&lab.box_name);
-    let name = format!("{short}-{}-{}-base(k8slab)", b.version, b.arch);
+    let name = format!("{short}-{}-{}{BASE_SUFFIX}", b.version, b.arch);
     if env.vbox.info(&name)?.is_none() && !recover_base(env, &name)? {
         env.ui.info(&format!("Importing base VM {name}"));
         env.vbox
@@ -359,11 +375,6 @@ fn ensure_base<R: Runner>(env: &Env<R>, lab: &Lab, b: &BoxDir) -> Result<String,
     }
     if !env.vbox.has_snapshot(&name, "base")? {
         env.vbox.take_snapshot(&name, "base")?;
-    }
-    // 기본 VM은 실습 VM의 원본일 뿐 직접 다룰 VM이 아니므로 관리자 창의 목록에서 숨긴다. 이전 버전이 만든 기본 VM도 여기서
-    // 숨긴다. 값이 이미 있으면(사용자가 다시 보이게 한 경우 등) 그대로 둔다. 화면 표시일 뿐이라 실패해도 계속한다
-    if let Ok(None) = env.vbox.extradata(&name, HIDE_FROM_MANAGER) {
-        let _ = env.vbox.set_extradata(&name, HIDE_FROM_MANAGER, "true");
     }
     Ok(name)
 }
@@ -686,6 +697,12 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
         }
     }
 
+    for (node, _, info) in &found {
+        if let Some(i) = info {
+            check_disk(node, i)?;
+        }
+    }
+
     // 부팅할 VM이 있으면 네트워크와 box를 건드리기 전에 Windows 하이퍼바이저 설정을 보여 주고 묻는다
     if env.hypervisor
         && found
@@ -741,6 +758,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
     } else {
         None
     };
+    hide_bases(env);
 
     // 다른 실행 중인 VM이 포워딩하는 포트
     let mut others: HashSet<u16> = HashSet::new();
@@ -876,7 +894,7 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                     ));
                 }
                 env.ui.info("Resuming from saved state");
-                env.vbox.start(&info.uuid)?;
+                env.vbox.start_saved(&info)?;
                 if let Some(p) = port {
                     taken.insert(p);
                     wait(env, &info.uuid, p)?;
@@ -1212,6 +1230,26 @@ fn clone_vm<R: Runner>(
             .clone_linked(base, "base", vm_name, uuid, CloneTo::Registered)?;
     }
     show_in_manager(env, uuid);
+    Ok(())
+}
+
+/// 꺼진 VM에 연결된 디스크가 없으면 이유와 할 일을 알린다. 그대로 시작하면 부팅되지 않아 SSH를 5분 동안 기다리다 끝난다.
+///
+/// 실행 중 저장이 실패한 VM을 끄지 않고 다시 저장하면(0.3.6까지의 k8slab, VirtualBox 관리자) 이렇게 된다
+/// ([`crate::manage::snapshot_save`]). 접근할 수 없는 VM(inaccessible)도 디스크가 보이지 않으므로 상태를 정해 본다
+pub(crate) fn check_disk(node: &Node, info: &VmInfo) -> Result<(), String> {
+    let off = matches!(
+        info.state,
+        VmState::PowerOff | VmState::Aborted | VmState::Saved
+    );
+    if off && info.disks.is_empty() {
+        return Err(format!(
+            "{}: This VM has no disk, so it cannot boot. This happens when a snapshot of a running VM fails and \
+             another one is saved before the VM is halted. Restore an earlier snapshot, or recreate the lab with \
+             `k8slab destroy -f` and `k8slab up`.",
+            node.name
+        ));
+    }
     Ok(())
 }
 
@@ -2106,6 +2144,31 @@ provision = [{ script = "a.sh" }]
     }
 
     #[test]
+    fn hides_base_vms_made_by_an_earlier_version() {
+        let (roots, dir) = setup("hidebase");
+        let fake = Fake::default();
+        let (e, _) = env(&fake, roots, &[], true);
+        let lab = lab::parse(LAB).unwrap();
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        let base = "Ubuntu-k8s-1.0.0-arm64-base(k8slab)";
+        let old = "Ubuntu-k8s-0.9.0-arm64-base(k8slab)";
+        // 이전 버전이 만든 기본 VM에는 숨기는 값이 없다. 새로 만들 노드가 없어도 숨긴다
+        fake.extradata.borrow_mut().clear();
+        fake.add_vm(old, "poweroff", &[]);
+        fake.add_vm("my-base", "poweroff", &[]);
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(fake.hidden(base) && fake.hidden(old));
+        // 이름이 다른 VM과 실습 VM은 건드리지 않는다
+        assert!(!fake.hidden("my-base") && !fake.hidden("cp-k8s(lab)"));
+        // 사용자가 다시 보이게 한 것(값이 있음)은 그대로 둔다
+        fake.extradata
+            .borrow_mut()
+            .insert(format!("{base} GUI/HideFromManager"), "false".into());
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(!fake.hidden(base) && fake.hidden(old));
+    }
+
+    #[test]
     fn removes_only_its_own_unregistered_clone() {
         let (roots, dir, fake) = with_machine_folder("half");
         let (e, _) = env(&fake, roots, &[], true);
@@ -2532,6 +2595,29 @@ provision = [{ script = "a.sh" }]
         assert!(fake.has("startvm uuid-cp-k8s(lab)"));
         assert!(fake.has("controlvm uuid-w2-k8s(lab) resume"));
         assert!(!fake.has("modifyvm uuid-cp-k8s(lab)"));
+        // 저장된 VM은 링크를 내리지 않게 하고 켠다. 그 값은 켠 뒤에 남기지 않는다
+        let log: Vec<String> = fake
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| l.contains("LinkUpDelay") || l.starts_with("startvm"))
+            .map(|l| l.replace("uuid-cp-k8s(lab) VBoxInternal/Devices/e1000/", "NIC "))
+            .collect();
+        assert_eq!(
+            log,
+            [
+                "setextradata NIC 0/Config/LinkUpDelay 0",
+                "setextradata NIC 1/Config/LinkUpDelay 0",
+                "startvm uuid-cp-k8s(lab) --type headless",
+                "setextradata NIC 0/Config/LinkUpDelay",
+                "setextradata NIC 1/Config/LinkUpDelay",
+            ]
+        );
+        assert!(!fake
+            .extradata
+            .borrow()
+            .keys()
+            .any(|k| k.contains("LinkUpDelay")));
 
         // 저장된 VM의 포트를 다른 프로그램이 사용하면 멈춘다
         fake.set_state("cp-k8s(lab)", "saved");
@@ -2554,6 +2640,11 @@ provision = [{ script = "a.sh" }]
         assert_eq!(fake.rules(&name), ["ssh,tcp,127.0.0.1,2222,,22"]);
         assert_eq!(*waited.borrow(), vec![2222]);
         assert!(!fake.has("--nic2") && !fake.has("hostonlynet"));
+        // 저장된 상태에서 켤 때 이 VM에 없는 NIC2의 링크 설정은 넣지 않는다
+        fake.set_state(&name, "saved");
+        up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert!(fake.has("e1000/0/Config/LinkUpDelay 0") && !fake.has("e1000/1/"));
+        assert_eq!(fake.vms.borrow()[&name].state, "running");
     }
 
     #[test]

@@ -116,3 +116,7 @@ shell commands it runs inside the VM are taken from Vagrant as they are. The sou
 
 Vagrant is a trademark of HashiCorp and VirtualBox is a trademark of Oracle. k8slab is an independent project that is not
 affiliated with HashiCorp, IBM, or Oracle.
+
+***
+
+[Linux Foundation certification discount codes](https://promo.kuberneteslab.dev/en/) (CKA, CKAD, CKS, and more)

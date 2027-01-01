@@ -298,6 +298,8 @@ k8slab up cka      # CKA: VM 3대, 메모리 8 GB
 쿠버네티스는 지금 시험의 버전(1.37)에 맞춥니다. 시험 버전이 바뀌면 VM으로 확인한 뒤 구성을 올립니다. 기본 실습, 강의 실습과
 IP가 같으므로 한 번에 1개만 실행합니다. 다른 실습은 그 폴더에서 `k8slab halt`로 먼저 종료합니다.
 
+시험을 아직 결제하지 않았으면 [할인 코드](https://promo.kuberneteslab.dev/ko/)를 확인해 보시기 바랍니다.
+
 ### cks
 
 | 노드 | 크기 | 설치하는 것 |
@@ -523,3 +525,13 @@ k8slab은 box를 VirtualBox에 VM 1대로 가져와 기본 이미지로 두고 �
 k8slab은 MIT 라이선스로 배포합니다([LICENSE](LICENSE)). 베이그런트(Vagrant)로 만든 실습과 똑같이 동작하도록 VM 안에서 실행하는 셸 명령 일부는 베이그런트의 명령을 그대로 사용합니다. 출처와 저작권 표시는 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있습니다.
 
 베이그런트는 HashiCorp의 상표이고 VirtualBox는 Oracle의 상표입니다. k8slab은 HashiCorp, IBM, Oracle과 관련이 없는 독립 프로젝트입니다.
+
+***
+<p align="center">
+<a href="https://promo.kuberneteslab.dev/ko/">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://promo.kuberneteslab.dev/images/readme/banner-ko-dark.png">
+  <img src="https://promo.kuberneteslab.dev/images/readme/banner-ko-light.png" alt="리눅스 재단 자격증 할인 코드: CKA, CKS, MCPA 등 상시 30% 코드 KUBELAB30, 더 큰 할인은 눌러서 확인" width="720">
+</picture>
+</a>
+</p>

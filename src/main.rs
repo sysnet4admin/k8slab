@@ -138,8 +138,15 @@ fn done(r: Result<(), String>) -> ExitCode {
     }
 }
 
-/// 끝에서 보여 줄 오류. 안쪽 오류는 다른 문구에 끼워 넣도록 소문자로 시작하므로 첫 글자만 대문자로 바꾼다
+/// 끝에서 보여 줄 오류. 안쪽 오류는 다른 문구에 끼워 넣도록 소문자로 시작하므로 첫 글자만 대문자로 바꾼다. `w1-k8s: ...`처럼 이름으로
+/// 시작하면 그대로 둔다
 fn sentence(e: &str) -> String {
+    if e.split_whitespace()
+        .next()
+        .is_some_and(|w| w.ends_with(':'))
+    {
+        return e.to_string();
+    }
     let mut c = e.chars();
     match c.next() {
         Some(f) => f.to_uppercase().chain(c).collect(),
@@ -747,6 +754,11 @@ mod tests {
             "Failed to read x: y"
         );
         assert_eq!(super::sentence("VM not found."), "VM not found.");
+        // 노드 이름은 바꾸지 않는다
+        assert_eq!(
+            super::sentence("w2-k8s: VM not found."),
+            "w2-k8s: VM not found."
+        );
         assert_eq!(super::sentence(""), "");
     }
 
@@ -777,7 +789,13 @@ mod tests {
 
     /// 듣는 쪽이 먼저 닫아 그 포트에 TIME_WAIT를 남긴다(VM이 꺼질 때 VirtualBox NAT 쪽과 같다)
     fn port_in_time_wait() -> u16 {
-        let l = TcpListener::bind("0.0.0.0:0").unwrap();
+        // Windows는 0.0.0.0에서 듣는 프로그램이 처음 보는 것이면 방화벽 창을 띄운다. 시험은 빌드할 때마다 새 프로그램이다
+        let any = if cfg!(windows) {
+            "127.0.0.1:0"
+        } else {
+            "0.0.0.0:0"
+        };
+        let l = TcpListener::bind(any).unwrap();
         let port = l.local_addr().unwrap().port();
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (a, _) = l.accept().unwrap();
@@ -795,7 +813,14 @@ mod tests {
 
     #[test]
     fn listening_port_is_taken() {
-        let l = TcpListener::bind("0.0.0.0:0").unwrap();
-        assert!(!can_bind(l.local_addr().unwrap().port()));
+        use socket2::{Domain, Socket, Type};
+        let s = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        s.bind(&std::net::SocketAddr::from(([0, 0, 0, 0], 0)).into())
+            .unwrap();
+        // Windows에서는 방화벽 창이 뜨지 않게 묶기만 한다. SO_REUSEADDR을 켜지 않으므로 듣지 않는 포트도 다시 묶지 못한다
+        #[cfg(not(windows))]
+        s.listen(1).unwrap();
+        let port = s.local_addr().unwrap().as_socket().unwrap().port();
+        assert!(!can_bind(port));
     }
 }

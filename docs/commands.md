@@ -18,7 +18,8 @@
 ## 공통
 
 - 대상 순서: `halt`, `destroy`는 적힌 순서의 반대로 한다(`with_target_vms(argv, reverse: true)`). 워커를 먼저 내리고 컨트롤
-  플레인을 마지막에 내린다. `status`, `snapshot`, `ssh`는 적힌 순서다.
+  플레인을 마지막에 내린다. `snapshot save`도 반대로 한다(베이그런트와 다르다. 이유는 아래 "snapshot"). `status`, `snapshot restore`,
+  `snapshot list`, `ssh`는 적힌 순서다.
 - VM을 찾는 방법은 `up`과 같다(`.k8slab/state.json`의 UUID). 기록이 없거나 VirtualBox에 VM이 없으면 "not created"다.
 - 없는 이름을 주면 멈추고 있는 노드를 알린다. `ssh`는 대상이 1대여야 하고 노드가 여러 대인데 이름이 없으면 멈춘다
   (베이그런트 `single_target`).
@@ -109,6 +110,10 @@ w1-k8s-1.35.0             not created (virtualbox)
 
 - `snapshot save [VM] <이름> [-f]`: VM이 없으면 알리고 넘어간다. 같은 이름이 있으면 `-f`일 때 지우고 다시 만들고 아니면 멈춘다.
   `snapshot <UUID> take <이름>`(실행 중이면 메모리 상태도 들어간다). 저장할 수 없는 VM이 있으면 다른 VM의 스냅샷을 만들거나 지우기 전에 멈춘다.
+  - 컨트롤 플레인을 마지막에 저장한다(0.3.8). VM을 1대씩 저장하므로 저장한 때가 서로 다르다(Windows PC에서 VM 3대에 40초쯤). 컨트롤 플레인을 먼저
+    저장하면 그 뒤에 워커가 API 서버에 기록한 것이 되돌린 컨트롤 플레인에 없다. 워커는 이미 기록했다고 알고 있어 다시 보내지 않는다. 그래서 기록이
+    사라지고, 워커가 몇 분 동안 NotReady이거나 배포가 끝나지 않는 상태로 남을 수 있었다. 반대로 저장하면 컨트롤 플레인에만 있고 워커가 모르는 것이
+    남는데, 이것은 워커가 다시 받는다.
   - 실행 중인 VM은 드물게 저장에 실패한다(`VERR_VD_VMDK_INVALID_HEADER`). VirtualBox는 VM을 멈추기 전에 새 디스크부터 만드는데
     (`SnapshotImpl.cpp`), 이때 VM이 사용 중인 디스크 파일을 다른 프로세스가 열어 블록 표와 그 사본이 같은지 검사한다(`VMDK.cpp`). VM은 둘을 차례로
     기록하므로 그 사이에 열면 깨진 파일로 본다. 그래서 저장하기 직전에 게스트에서 `sync`를 실행해 겹칠 가능성을 줄인다(0.3.7).
@@ -124,7 +129,8 @@ w1-k8s-1.35.0             not created (virtualbox)
   - VM을 먼저 멈추고(`controlvm pause`) 저장하면 실패하지 않지만 사용하지 않는다. VirtualBox는 저장하려고 스스로 멈춘 VM을 다시 실행할 때만 USB 장치를
     다시 연결한다(`DrvVUSBRootHub.cpp`의 `vusbRhResume`). 밖에서 멈추고 `resume`하면 연결되지 않은 상태로 남아 다음 저장에서 VM 프로세스가 비정상
     종료된다(7.2.8, arm64에서 VM 3대 모두).
-- `snapshot restore [VM] <이름> [--no-provision] [--no-start]`: 그 이름이 없으면 멈춘다. `halt -f`와 같이 종료하고(저장 상태를 버리고
+- `snapshot restore [VM] <이름> [--no-provision] [--no-start]`: 그 이름의 스냅샷이 없는 VM이 있으면 다른 VM을 종료하기 전에 멈춘다(0.3.8). VM 이름을
+  주지 않았으면 아직 만들지 않은 VM은 건너뛴다. 그다음 `halt -f`와 같이 종료하고(저장 상태를 버리고
   gurumeditation도 전원을 끊는다) `snapshot <UUID> restore <이름>`. `--no-start`가 아니면 모든 VM을 되돌린 뒤 `up` 1번으로 시작한다(베이그런트는 VM마다 되돌리고 시작한다). 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인(`docs/up.md`)을 노드마다 묻기 때문이다. 실행 중에 만든 스냅샷은 저장됨 상태로 돌아오므로 다시 시작만 한다(`docs/up.md`의 "저장된 상태에서 시작하기").
   프로비저닝은 `up`처럼 아직 하지 않은 노드만 한다(상태 파일은 스냅샷에 포함되지 않는다. 베이그런트의 sentinel도 같다).
 - `snapshot list [VM]`: VM마다 `==> <노드>:` 다음 줄부터 스냅샷 이름(이름순). 없으면 `No snapshots have been taken yet!`과 같은 뜻의

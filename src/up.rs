@@ -898,6 +898,9 @@ fn up_nodes<R: Runner>(env: &Env<R>, dir: &Path, lab: &Lab, opts: &Options) -> R
                 if let Some(p) = port {
                     taken.insert(p);
                     wait(env, &info.uuid, p)?;
+                    if let Ok(mut r) = (env.connect)(p) {
+                        guest::after_resume(&mut *r, node.ip, (env.now)());
+                    }
                 }
                 (port, false)
             }
@@ -2581,9 +2584,11 @@ provision = [{ script = "a.sh" }]
     fn saved_paused_and_busy_ports() {
         let (roots, dir) = setup("states");
         let fake = Fake::default();
-        let (e, waited) = env(&fake, roots.clone(), &[60101], true);
+        let guest = GuestLog::default();
+        let (e, waited) = env_with(&fake, roots.clone(), &[60101], true, &guest);
         let lab = lab::parse(LAB).unwrap();
         up(&e, &dir, &lab, &Options::default()).unwrap();
+        assert_eq!(guest.count("date -s"), 0);
         // 60101이 사용 중이라 w1은 2200을 사용한다
         assert_eq!(*waited.borrow(), vec![60010, 2200, 60102]);
         assert_eq!(fake.rules("w1-k8s(lab)"), ["ssh,tcp,,2200,,22"]);
@@ -2591,9 +2596,16 @@ provision = [{ script = "a.sh" }]
         fake.set_state("cp-k8s(lab)", "saved");
         fake.set_state("w2-k8s(lab)", "paused");
         fake.log.borrow_mut().clear();
+        guest.clear();
+        // 게스트를 지금에 맞추지 못해도 계속한다
+        *guest.fail.borrow_mut() = Some("ss -tK");
         up(&e, &dir, &lab, &Options::default()).unwrap();
         assert!(fake.has("startvm uuid-cp-k8s(lab)"));
         assert!(fake.has("controlvm uuid-w2-k8s(lab) resume"));
+        // 저장된 상태에서 켠 VM만 시계를 맞추고 옛 연결을 끊는다. 일시 정지한 VM과 실행 중인 VM은 그대로 둔다
+        let resumed: Vec<u16> = guest.sent.borrow().iter().map(|(p, _)| *p).collect();
+        assert_eq!(resumed, [60010]);
+        assert_eq!(guest.count("not dst 192.168.1.10 "), 1);
         assert!(!fake.has("modifyvm uuid-cp-k8s(lab)"));
         // 저장된 VM은 링크를 내리지 않게 하고 켠다. 그 값은 켠 뒤에 남기지 않는다
         let log: Vec<String> = fake

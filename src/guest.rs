@@ -274,6 +274,25 @@ pub fn flush_disk(r: &mut dyn Remote) {
     let _ = execute(r, false, "timeout 30 sync", &mut |_, _| {});
 }
 
+/// 저장된 상태에서 다시 실행한 VM을 지금에 맞춘다(`docs/up.md`의 "저장된 상태에서 시작하기"). VM은 저장한 때에서 이어지므로 그때의
+/// 시계와 연결을 그대로 갖고 있다. 실패해도 넘어간다. 그대로 두어도 대부분 스스로 풀리고 시간이 더 걸릴 뿐이다
+///
+/// - 시계가 늦으면 호스트의 시각(`now`)으로 맞춘다. 시계가 바뀌면 systemd-timesyncd가 바로 NTP로 다시 맞춘다
+/// - 다른 노드와의 TCP 연결을 끊는다. 노드마다 저장한 때가 달라 서로 맞지 않는 연결인데 kubelet은 40초쯤 지나야 안다. SSH는 NAT로
+///   들어오므로 끊기지 않는다
+/// - 호스트의 주소를 새로 묻는다(ARP). Windows는 VM이 꺼진 동안 답이 없던 주소를 다시 묻는 간격을 늘리는데, VM이 먼저 물으면 바로 안다
+pub fn after_resume(r: &mut dyn Remote, ip: Option<Ipv4Addr>, now: u64) {
+    let mut command = format!("[ \"$(date +%s)\" -ge {now} ] || date -s @{now} >/dev/null");
+    if let Some(ip) = ip {
+        let [a, b, c, _] = ip.octets();
+        let net = format!("{a}.{b}.{c}");
+        command += &format!(
+            "\nss -tK dst {net}.0/24 and not dst {ip} >/dev/null\nip neigh flush to {net}.1\nping -c 1 -W 1 {net}.1 >/dev/null 2>&1 &"
+        );
+    }
+    let _ = execute(r, true, &command, &mut |_, _| {});
+}
+
 /// 스크립트의 CRLF를 LF로 바꾼다. 파일 끝의 CR도 LF로 바꾼다.
 ///
 /// 베이그런트(`gsub(/\r\n?$/, "\n")`)는 다음 줄이 이어지는 CRLF를 LF 2개로 바꾼다. 그러면 줄 끝 `\`로 이어지는 명령이
@@ -454,6 +473,27 @@ mod tests {
         assert!(at("'[Unit]\\nConflicts=shutdown.target\\n") < at("systemctl daemon-reload"));
         // 시간을 줄이지 못해도 종료는 보내도록 줄을 나눈다
         assert!(at("systemctl daemon-reload\n") < at("\nsystemctl poweroff\n"));
+    }
+
+    #[test]
+    fn after_resume_sets_the_clock_and_drops_connections_to_other_nodes() {
+        let mut f = fake(vec![]);
+        after_resume(&mut f, Some(Ipv4Addr::new(192, 168, 1, 101)), 1700000000);
+        assert_eq!(f.sent.len(), 1);
+        let (shell, stdin) = &f.sent[0];
+        assert_eq!(shell, "sudo -E -H bash -l");
+        let at = |s: &str| stdin.find(s).unwrap_or_else(|| panic!("{s}: {stdin}"));
+        // 시계는 늦을 때만 맞춘다
+        assert!(at("\n[ \"$(date +%s)\" -ge 1700000000 ] || date -s @1700000000 ") < at("ss -tK"));
+        at("\nss -tK dst 192.168.1.0/24 and not dst 192.168.1.101 ");
+        // 방화벽이 ping을 막으면 1초 걸리므로 기다리지 않는다
+        assert!(at("\nip neigh flush to 192.168.1.1\n") < at("\nping -c 1 -W 1 192.168.1.1 >"));
+        at(" &\nexit\n");
+
+        // 실습 네트워크가 없는 VM은 시계만 맞춘다
+        let mut f = fake(vec![]);
+        after_resume(&mut f, None, 1700000000);
+        assert!(f.sent[0].1.contains("date -s") && !f.sent[0].1.contains("ss -tK"));
     }
 
     #[test]

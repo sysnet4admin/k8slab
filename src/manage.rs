@@ -316,7 +316,9 @@ pub fn snapshot_save<R: Runner>(
         }
         vms.push((node, info, exists));
     }
-    for (node, info, exists) in vms {
+    // 적힌 순서의 반대로 저장해 컨트롤 플레인을 마지막에 저장한다. VM을 1대씩 저장하므로 저장한 때가 서로 다르다. 컨트롤 플레인을 먼저
+    // 저장하면 그 뒤에 워커가 API 서버에 기록한 것이 되돌린 컨트롤 플레인에 없고, 워커는 기록했다고 알고 있어 다시 보내지 않는다
+    for (node, info, exists) in vms.into_iter().rev() {
         if exists {
             println!("==> {}: Deleting snapshot {snap}", node.name);
             env.vbox.delete_snapshot(&info.uuid, &snap)?;
@@ -366,17 +368,32 @@ pub fn snapshot_restore<R: Runner>(
 ) -> Result<(), String> {
     let (names, snap) = split_args(args)?;
     let state = State::load(dir)?;
-    let mut restored = Vec::new();
+    // 되돌릴 수 없는 VM이 있으면 다른 VM을 종료하기 전에 멈춘다. 이름을 주지 않았으면 아직 만들지 않은 VM은 건너뛴다
+    let mut vms = Vec::new();
     for node in up::select(lab, &names)? {
         let Some(info) = up::existing_vm(env, &state, node)? else {
+            if names.is_empty() {
+                println!("==> {}: VM not found (not created), skipping", node.name);
+                continue;
+            }
             return Err(format!(
                 "{}: VM not found (not created). Run `k8slab up` first.",
                 node.name
             ));
         };
         if !env.vbox.has_snapshot(&info.uuid, &snap)? {
-            return Err(format!("{}: Snapshot {snap} not found.", node.name));
+            return Err(format!(
+                "{}: Snapshot {snap} not found. No VM was changed.",
+                node.name
+            ));
         }
+        vms.push((node, info));
+    }
+    if vms.is_empty() {
+        return Err("No VMs to restore. Run `k8slab up` first.".into());
+    }
+    let mut restored = Vec::new();
+    for (node, info) in vms {
         // 베이그런트처럼 바로 종료한다(action_halt, force_halt). 저장된 상태는 버리고 gurumeditation도 전원을 끊는다
         halt_vm(env, node, &info, true)?;
         println!("==> {}: Restoring snapshot {snap}", node.name);
@@ -384,7 +401,7 @@ pub fn snapshot_restore<R: Runner>(
         restored.push(node.name.clone());
     }
     // 모두 되돌린 뒤 `up` 1번으로 시작한다. 노드마다 `up`을 부르면 Windows 하이퍼바이저 확인을 노드마다 묻는다
-    if start && !restored.is_empty() {
+    if start {
         up::up(
             env,
             dir,
@@ -744,6 +761,18 @@ mod tests {
             snapshot_save(&e, &dir, &lab, &a, force)
         };
         save(&["base-no-cni"], false).unwrap();
+        // 컨트롤 플레인을 마지막에 저장한다
+        let taken: Vec<String> = fake
+            .log
+            .borrow()
+            .iter()
+            .filter(|l| l.ends_with(" take base-no-cni"))
+            .map(|l| l.split_whitespace().nth(1).unwrap().to_string())
+            .collect();
+        assert_eq!(
+            taken,
+            ["uuid-w2-k8s(lab)", "uuid-w1-k8s(lab)", "uuid-cp-k8s(lab)"]
+        );
         let out = snapshot_list(&e, &dir, &lab, &[]).unwrap();
         assert!(
             out.contains("==> cp-k8s:\nbase-no-cni\n==> w1-k8s:\nbase-no-cni\n"),
@@ -779,6 +808,34 @@ mod tests {
             .contains("none"));
         let out = snapshot_list(&e, &dir, &lab, &["w2-k8s".into()]).unwrap();
         assert_eq!(out, "==> w2-k8s:\nbase-no-cni\n");
+    }
+
+    #[test]
+    fn restore_checks_every_vm_before_changing_any() {
+        let (fake, roots, dir, lab) = running("restore-check");
+        let (e, _) = env(&fake, roots, &[], true);
+        let s = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // w2만 스냅샷이 없다
+        snapshot_save(&e, &dir, &lab, &s(&["cp-k8s", "base"]), false).unwrap();
+        snapshot_save(&e, &dir, &lab, &s(&["w1-k8s", "base"]), false).unwrap();
+        fake.log.borrow_mut().clear();
+        let err = snapshot_restore(&e, &dir, &lab, &s(&["base"]), true, true).unwrap_err();
+        assert!(err.contains("w2-k8s") && err.contains("base"), "{err}");
+        assert!(!fake.has("poweroff") && !fake.has(" restore ") && !fake.has("startvm"));
+
+        // 아직 만들지 않은 VM은 건너뛰고 나머지를 되돌린다. 이름을 준 VM이 없으면 멈춘다
+        destroy(&e, &dir, &lab, &s(&["w2-k8s"]), true).unwrap();
+        fake.log.borrow_mut().clear();
+        snapshot_restore(&e, &dir, &lab, &s(&["base"]), true, true).unwrap();
+        assert!(fake.has("snapshot uuid-cp-k8s(lab) restore base"));
+        assert!(fake.has("snapshot uuid-w1-k8s(lab) restore base"));
+        assert!(!fake.has("clonevm"), "없던 VM을 만들지 않는다");
+        let err = snapshot_restore(&e, &dir, &lab, &s(&["w2-k8s", "base"]), true, true);
+        assert!(err.unwrap_err().contains("w2-k8s: VM not found"));
+
+        destroy(&e, &dir, &lab, &[], true).unwrap();
+        let err = snapshot_restore(&e, &dir, &lab, &s(&["base"]), true, true).unwrap_err();
+        assert!(err.contains("k8slab up"), "{err}");
     }
 
     #[test]

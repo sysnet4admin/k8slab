@@ -141,7 +141,7 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
 | VM 있음, 프로비저닝 없음(만든 뒤 중단됨, `--no-provision`) | 부팅하고 프로비저닝을 이어서 한다. 베이그런트도 프로비저닝 표시가 없으면 실행 중인 VM을 프로비저닝한다(`action.rb`) |
 | VM 있음, 프로비저닝 시작함(도중 실패) | 다시 프로비저닝하지 않고 `destroy` 뒤 `up`을 안내한다. 베이그런트는 첫 프로비저닝 직전에 표시를 남긴다(`action/builtin/provision.rb`) |
 
-### 저장된 상태에서 시작하기 (0.3.7)
+### 저장된 상태에서 시작하기 (0.3.7, 0.3.8)
 
 실행 중에 만든 스냅샷으로 되돌리면 VM은 저장됨 상태가 된다. 이 VM을 그냥 시작하면 네트워크 카드가 데이터를 보내지 못할 수 있다(게스트 커널의
 `Detected Tx Unit Hang`). 노드가 NotReady가 되거나 SSH로 접속할 수 없고 스스로 풀리지 않는다.
@@ -155,6 +155,19 @@ VirtualBox 동작은 `tools/reference/k8s-lab.sh`(macOS에서 VM 4대, 고정 IP
 - 같은 스냅샷들을 되돌려 비교했다(arm64). 그냥 시작하면 VM 27대 가운데 10대의 네트워크가 끊겼다. 0으로 두면 k8slab으로 되돌린 것을 포함해 42대가
   모두 정상이었다. 게스트의 재부팅, `ip link`로 카드를 내렸다가 올리기, 가상 케이블을 뺐다가 다시 연결하기도
   그대로 된다.
+
+VM은 저장한 때에서 이어지므로 그때의 시계와 연결도 그대로 갖고 있다. 그래서 SSH가 되면 게스트에서 명령을 1번 실행한다(0.3.8,
+`guest::after_resume`). 실패해도 계속한다. 그대로 두어도 대부분 스스로 풀리지만 시간이 더 걸린다. 일시 정지한 VM에는 하지 않는다.
+
+- 시계: 저장한 때에 머문다. `systemd-timesyncd`는 다음에 확인할 때까지(최대 34분) 맞추지 않는다. 늦으면 호스트의 시각으로 맞춘다. 시계가 바뀌면
+  `systemd-timesyncd`가 바로 NTP로 다시 맞춘다. NTP가 막힌 곳에서도 호스트의 시각으로는 맞는다.
+- 다른 노드와의 연결: 노드마다 저장한 때가 달라 TCP 연결이 서로 맞지 않는다. kubelet은 40초쯤 지나야 알고 다시 연결한다. 그사이 컨트롤 플레인은 소식이
+  없는 워커를 NotReady로 바꾼다. 그래서 같은 대역(/24)의 다른 주소와 맺은 TCP 연결을 끊는다(`ss -tK`). 프로그램은 바로 다시 연결한다. SSH는 NAT로
+  들어오므로 끊기지 않는다.
+- 호스트의 접속: Windows는 답이 없는 주소를 다시 묻는 간격을 늘린다. VM이 꺼져 있는 동안 브라우저 등이 계속 접속을 시도했으면 VM이 켜진 뒤에도 1분 가까이
+  접속되지 않는다. 0.3.6까지는 링크가 올라올 때 VM이 자기 주소를 알렸지만 이제 링크를 내리지 않는다. VM이 호스트의 주소를 먼저 물으면(ARP) 호스트도
+  바로 안다. 방화벽이 `ping`에 답하지 않아도 된다. LoadBalancer 주소는 MetalLB가 대신 답하는 주소라 이 방법으로 알리지 못한다. 그 주소로 계속 접속을
+  시도하고 있었으면 마지막 VM이 켜진 뒤 10초쯤 더 걸릴 수 있다.
 
 ## SSH 포트 (`action/builtin/handle_forwarded_port_collisions.rb`)
 
@@ -276,6 +289,11 @@ sshd에서 표준 오류가 종료 코드 뒤에 왔다). 강의 스크립트는
   `imagePullPolicy: Always`인 파드가 뜨지 않기 때문이다. 실습의 구성 요소는 quay.io, registry.k8s.io, ghcr.io에서 받으므로 이 설정과
   관계없다(cks의 Istio만 Docker Hub이고 Istio 저장소에는 한도가 없다). Podman(ckad)과 도커(cks의 w1)는 바꾸지 않았다. 특히 도커의
   `/etc/docker/daemon.json`은 cks에서 직접 수정하는 연습을 하는 파일이라 만들어 두지 않는다.
+- containerd의 `use_local_image_pull`을 `true`로 바꾼다(`k8s_pkg_cfg.sh`, 시험용 실습도 같다). 이미지를 받다가 멈추면 `up`이 끝나지 않기 때문이다.
+  containerd에는 5분 동안 진행이 없으면 끊는 제한(`image_pull_progress_timeout`)이 있다. 기본 방식(transfer service)은 1 MiB씩 모아 기록한 양으로
+  진행을 보고, 기록한 것이 없으면 받는 중이 아니라고 본다. 그래서 1 MiB를 받기 전에 멈추면 제한이 듣지 않는다. 이전 방식은 받은 바이트를 바로 세므로
+  5분 뒤에 끊고, kubeadm과 kubelet이 다시 받는다. containerd 2.4.3에서 층을 358 KB만 보내고 멈추는 레지스트리로 확인했다. 고치는
+  PR(containerd/containerd#14791)이 있으므로 고친 버전이 나오면 이 설정을 지운다.
 - 템플릿에 파일을 더하면 `src/default_lab.rs`의 `BUILTIN`에도 더한다(시험이 확인한다).
 - 이미 만든 기본 실습 폴더(k8slabfile의 그룹이 `/k8slab-default`)에서 VM을 새로 만들 때(이 폴더의 VM이 1대도 없을 때) 템플릿 주소의
   k8slabfile을 받아 `[vars]`를 비교한다. 워커 수 `N`은 비교하지 않는다. 다르면 다른 값을 표로 보여 주고 최신 구성으로 바꿔서 다시

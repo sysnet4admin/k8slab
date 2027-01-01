@@ -65,6 +65,10 @@ fi
 containerd config default > /etc/containerd/config.toml
 sed -i 's/SystemdCgroup = false/SystemdCgroup = true/g' /etc/containerd/config.toml
 
+# Give up on an image download that makes no progress for 5 minutes and try it again. By default containerd does not count a
+# download that stalls before its first 1 MiB, so it waits forever and `up` never ends (containerd/containerd#14791).
+sed -i 's/use_local_image_pull = false/use_local_image_pull = true/' /etc/containerd/config.toml
+
 # Look for Docker Hub images on Google's mirror (mirror.gcr.io) first. Without an account, Docker Hub allows 100 pulls an
 # hour for each IP address, and a classroom that shares one address can use that up. An image that the mirror does not
 # have, or cannot serve, comes from Docker Hub. To turn this off, delete hosts.toml.
